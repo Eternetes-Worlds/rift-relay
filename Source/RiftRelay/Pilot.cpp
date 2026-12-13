@@ -84,7 +84,9 @@ void ARelayPC::Change(int Dir)
         case 4: Target = FMath::Clamp(Target + Dir, 1, 50); break;
         case 5: Minutes = FMath::Clamp(Minutes + Dir, 1, 15); break;
         case 6: Sens = FMath::Clamp(Sens + 0.1f*Dir, .2f, 4.f); break;
-        case 7: ConsoleCommand(TEXT("TOGGLEFULLSCREEN")); break;
+        case 7:
+            ConsoleCommand(TEXT("TOGGLE_FULLSCREEN"));
+            break;
     }
 }
 
