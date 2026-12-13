@@ -23,11 +23,14 @@ if errorlevel 1 (
 if /I "%~1"=="build" exit /b 0
 :run
 set "MAP=/Engine/Maps/Entry"
+set "DISPLAY_MODE=-fullscreen"
+if /I "%~1"=="host" set "DISPLAY_MODE=-windowed -ResX=1280 -ResY=720"
+if /I "%~1"=="join" set "DISPLAY_MODE=-windowed -ResX=1280 -ResY=720"
 if /I "%~1"=="host" set "MAP=/Engine/Maps/Entry?listen"
 if /I "%~1"=="test" goto test
 if /I "%~1"=="join" goto join
 :start
-start "Rift Relay" "%EDITOR%" "%PROJECT%" %MAP% -game -NoLiveCoding -ini:EditorPerProjectUserSettings:[/Script/ModelContextProtocol.ModelContextProtocolSettings]:bAutoStartServer=False -NoSplash -windowed -ResX=1600 -ResY=900 -dx11
+start "Rift Relay" "%EDITOR%" "%PROJECT%" %MAP% -game -NoLiveCoding -ini:EditorPerProjectUserSettings:[/Script/ModelContextProtocol.ModelContextProtocolSettings]:bAutoStartServer=False -NoSplash %DISPLAY_MODE% -dx11
 exit /b 0
 :join
 set "MAP="

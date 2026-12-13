@@ -24,13 +24,13 @@ const TArray<FVector>& Relay::Starts()
 const TArray<Spot>& Relay::Items()
 {
     static const TArray<Spot> Spots = {
-        {{0,0,0},Nova,11}, {{0,-1900,320},Shield,17}, {{0,1900,320},Shield,17},
+        {{0,-690,0},Nova,11}, {{0,-1900,320},Shield,17}, {{0,1900,320},Shield,17},
         {{-1600,-1800,0},Med,11}, {{1600,1800,0},Med,11}, {{1600,-1800,0},Med,11}, {{-1600,1800,0},Med,11},
         {{-1950,0,0},Burst,8}, {{1950,0,0},Burst,8},
         {{-2550,-1700,0},Shield,19}, {{2550,1700,0},Shield,19},
         {{-2550,1700,0},Nova,13}, {{2550,-1700,0},Nova,13},
         {{0,1100,0},Pad,0}, {{0,-1100,0},Pad,0},
-        {{-1080,0,0},Med,10}, {{1080,0,0},Med,10}
+        {{-1080,0,0},Med,10}, {{1080,0,0},Med,10}, {{0,0,0},Core,20}
     };
     return Spots;
 }
@@ -42,7 +42,9 @@ namespace
         const TCHAR* Paths[] = { TEXT("/Engine/BasicShapes/Cube.Cube"), TEXT("/Engine/BasicShapes/Sphere.Sphere"),
             TEXT("/Engine/BasicShapes/Cylinder.Cylinder"), TEXT("/Engine/BasicShapes/Cone.Cone"),
             TEXT("/Engine/EngineSky/SM_SkySphere.SM_SkySphere") };
-        return LoadObject<UStaticMesh>(nullptr, Paths[Kind]);
+        static TWeakObjectPtr<UStaticMesh> Cache[5];
+        if (!Cache[Kind].IsValid()) Cache[Kind]=LoadObject<UStaticMesh>(nullptr,Paths[Kind]);
+        return Cache[Kind].Get();
     }
 
     struct FCourt
@@ -77,11 +79,15 @@ namespace
 
 void Relay::Tint(UStaticMeshComponent* Part, FLinearColor Color, bool Glow)
 {
-    auto* Parent = LoadObject<UMaterialInterface>(nullptr, Glow ?
+    static TWeakObjectPtr<UMaterialInterface> Parents[2];
+    auto& Cached=Parents[Glow?1:0];
+    if (!Cached.IsValid()) Cached=LoadObject<UMaterialInterface>(nullptr, Glow ?
         TEXT("/Engine/EngineDebugMaterials/LevelColorationUnlitMaterial.LevelColorationUnlitMaterial") :
         TEXT("/Engine/BasicShapes/BasicShapeMaterial.BasicShapeMaterial"));
+    auto* Parent=Cached.Get();
     if (!Parent) return;
-    auto* MID = UMaterialInstanceDynamic::Create(Parent, Part);
+    auto* MID=Cast<UMaterialInstanceDynamic>(Part->GetMaterial(0));
+    if (!MID || MID->Parent!=Parent) MID=UMaterialInstanceDynamic::Create(Parent,Part);
     MID->SetVectorParameterValue(TEXT("Color"),Color);
     MID->SetVectorParameterValue(TEXT("BaseColor"),Color);
     Part->SetMaterial(0,MID);
@@ -105,9 +111,12 @@ UStaticMeshComponent* Relay::Shape(AActor* Owner, USceneComponent* Parent, int M
 void Relay::BuildCourt(UWorld* World)
 {
     FActorSpawnParameters Params;
-    Params.Name = TEXT("HelioCourt");
+    auto* State=World->GetGameState<ARelayState>();
+    const int Map=State->Arena;
+    Params.Name=FName(*FString::Printf(TEXT("RelayCourt_%d"),Map));
     Params.bDeferConstruction = true;
     auto* Actor = World->SpawnActor<AActor>(Params);
+    State->Geometry=Actor;
     Actor->SetNetAddressable();
     Actor->FinishSpawning(FTransform::Identity);
     auto* Base = NewObject<USceneComponent>(Actor);
@@ -115,8 +124,8 @@ void Relay::BuildCourt(UWorld* World)
     Actor->SetRootComponent(Base);
     Base->RegisterComponent();
     FCourt Court{ Actor, {} };
-    constexpr uint32 Stone=0xeed5ad, Trim=0xffe6bc, Sand=0xc8855a, InkBlue=0x203858, Dark=0x15233e;
-    constexpr uint32 Gold=0xffac38, Teal=0x15828d, Hot=0xf05439, Sky=0x1eaaeb;
+    constexpr uint32 Stone=0xeed5ad, InkBlue=0x203858, Dark=0x15233e;
+    constexpr uint32 Gold=0xffac38, Teal=0x15828d, Hot=0xf05439;
     const auto Zero = FRotator::ZeroRotator;
 
     // Curved trunks and two rows of folded fronds define the skyline.
@@ -147,11 +156,100 @@ void Relay::BuildCourt(UWorld* World)
         }
     };
 
-    // A mirrored court. The low lane has the fastest route to Nova.
-    Court.Add({0,0,-80},{6600,5200,160},0xc79973,true);
-    for (int i=-6; i<=6; ++i)
-        for (int j=-5; j<=5; ++j)
-            Court.Add({500.*i,460.*j,0},{494,455,1.5},(i+j)%2 ? 0xdeb990 : 0xe7c299);
+    // The pickup lanes and outer galleries are shared across the five arenas.
+    const uint32 Floors[]={0xc79973,0x927969,0xb7afaf,0x3e4659,0x997362};
+    const uint32 Walls[]={0xc8855a,0x805a4a,0x426078,0x30374f,0x623f45};
+    const uint32 Tops[]={0xffe6bc,0xf2cda5,0xf3eddf,0x8cbace,0xd7b690};
+    const uint32 Skies[]={0x1eaaeb,0x68b6cb,0x7d93cd,0x382867,0xef976e};
+    const uint32 Sand=Walls[Map], Trim=Tops[Map], Sky=Skies[Map];
+    auto Deck = [&](double X,double Y,double Z,double W,double D,uint32 Accent)
+    {
+        Court.Add({X,Y,Z-38},{W,D,76},InkBlue,true);
+        Court.Add({X,Y,Z-8},{W+3,D+3,16},Trim);
+        Court.Add({X,Y,Z-24},{W+5,D+5,9},Accent,false,Zero,0,true);
+    };
+    auto Pillar = [&](double X,double Y,double H,double D,uint32 Accent)
+    {
+        Court.Add({X,Y,H*.5},{D,D,H},Sand,true,Zero,2);
+        for (double Z : {32.,H-32}) Court.Add({X,Y,Z},{D+24,D+24,64},Trim,false,Zero,2);
+        Court.Add({X,Y,H-82},{D+9,D+9,20},Accent,false,Zero,2,true);
+    };
+    if (Map==3)
+    {
+        // Four deep wells around the central crossing. Bright lips mark falls.
+        for (int s : {-1,1})
+        {
+            Court.Add({s*2360.,0,-80},{1880,5200,160},Floors[Map],true);
+            Court.Add({0,s*2000.,-80},{2840,1200,160},Floors[Map],true);
+            for (int t : {-1,1})
+            {
+                Court.Add({s*840.,t*820.,-510},{1160,1160,18},0xfb395e,false,Zero,0,true);
+                for (int v : {-1,1})
+                {
+                    Court.Add({s*840.+v*588,t*820.,1},{16,1160,3},Hot,false,Zero,0,true);
+                    Court.Add({s*840.,t*820.+v*588,1},{1160,16,3},Hot,false,Zero,0,true);
+                }
+                Deck(s*835.,t*830.,145,390,390,Hot);
+                Pillar(s*2010.,t*770.,430,300,Hot);
+            }
+        }
+        Deck(0,0,0,520,2800,Gold);
+        for (int s : {-1,1}) Deck(s*840.,0,0,1160,480,Gold);
+    }
+    else
+    {
+        Court.Add({0,0,-80},{6600,5200,160},Floors[Map],true);
+        for (int i=-6; i<=6; ++i)
+            for (int j=-5; j<=5; ++j)
+                Court.Add({500.*i,460.*j,0},{494,455,1.5},Map ? (i+j)%2 ? Floors[Map]+0x111111 : Floors[Map]+0x1c1c1c : (i+j)%2 ? 0xdeb990 : 0xe7c299);
+    }
+    for (int s : {-1,1})
+    {
+        const auto Accent=s<0 ? Teal : Hot;
+        if (Map==1)
+        {
+            // Long north/south viaducts with a high cross lane and low vaults.
+            Deck(s*615.,0,320,390,3080,Accent);
+            Deck(s*1300.,s*630.,320,980,390,Accent);
+            for (int j : {-1,1})
+            {
+                Pillar(s*615.,j*970.,244,235,Gold);
+                Pillar(s*615.,j*385.,244,190,Gold);
+                Pillar(s*1850.,j*630.,320,310,Accent);
+                Pillar(s*2270.,j*1100.,158,285,Accent);
+            }
+        }
+        else if (Map==2)
+        {
+            // Staggered balconies around an open duelling floor.
+            Deck(s*1550.,0,450,485,2560,Gold);
+            for (int j : {-1,1})
+            {
+                for (int i : {0,1,2}) Pillar(s*1550.,j*(345.+408*i),374,188,Accent);
+                Deck(s*925.,j*1320.,370,770,310,Accent);
+                Pillar(s*870.,j*1285.,294,222,Gold);
+                Pillar(s*2170.,j*900.,175,330,Gold);
+                Pillar(s*550.,j*535.,670,180,Accent);
+                Court.Add({s*550.,j*535.,735},{122,122,122},Gold,false,FRotator(45,0,45),0,true);
+            }
+            Deck(0,s*535.,670,1280,195,Gold);
+        }
+        else if (Map==4)
+        {
+            // Fortified ends. Flanking ramps bypass the narrow gates.
+            Deck(s*2250.,0,415,540,2470,Accent);
+            for (int j : {-1,1})
+            {
+                Court.Add({s*2250.,j*715.,170},{530,710,340},Stone,true);
+                Court.Add({s*1978.,j*715.,188},{20,622,205},Accent);
+                Court.Add({s*1340.,j*911.,188},{740,364,376},InkBlue,true);
+                Deck(s*1340.,j*911.,415,765,375,Accent);
+                Court.Add({s*625.,j*911.,187},{836,358,37},Trim,true,FRotator(s*30,0,0));
+                Pillar(s*2360.,j*1100.,645,321,Accent);
+                for (int i : {0,1,2}) Court.Add({s*2030.,j*(165.+315*i),478},{105,145,126},Sand,true);
+            }
+        }
+    }
     for (int s : {-1,1})
     {
         uint32 Team = s < 0 ? Teal : Hot;
@@ -180,8 +278,8 @@ void Relay::BuildCourt(UWorld* World)
         }
         for (int v : {-1,1})
         {
-            Palm({s*3570.,v*1590.,300.},850.+v*s*123.,v*118.);
-            Palm({s*2110.,v*3030.,480.},680.+v*s*80.,s*123.);
+            if (!Map) Palm({s*3570.,v*1590.,300.},850.+v*s*123.,v*118.);
+            if (!Map) Palm({s*2110.,v*3030.,480.},680.+v*s*80.,s*123.);
             const double Y = v * 1160.;
             Court.Add({s*3172.,Y,821},{52,60,862},InkBlue);
             Court.Add({s*3172.,Y,1264},{87,94,105},Gold,false,Zero,1);
@@ -199,6 +297,7 @@ void Relay::BuildCourt(UWorld* World)
             FRotator Angle(-t*24,0,0);
             Court.Add({t*1108.,s*2020.,138},{810,905,46},Stone,true,Angle);
             for (int v : {-1,1}) Court.Add({t*1117.,s*2020.+v*407,164},{780,36,7},Gold,false,Angle);
+            if (Map) continue;
             Court.Add({t*850.,s*820.,171},{462,405,342},InkBlue,true);
             Court.Add({t*850.,s*820.,40},{489,424,80},Dark);
             Court.Add({t*850.,s*820.,274},{482,420,108},t < 0 ? Teal : Hot);
@@ -276,7 +375,7 @@ void Relay::BuildCourt(UWorld* World)
     }
     for (auto Spot : Items())
     {
-        const uint32 Colors[] = {0x5effa6,0x32ccff,0xffcb3f,0xff522b,0x61fffd};
+        const uint32 Colors[] = {0x5effa6,0x32ccff,0xffcb3f,0xff522b,0x61fffd,0xe079ff};
         const double D = Spot.Kind == Pad ? 234 : 136;
         Court.Add(Spot.Floor+FVector(0,0,5),{D,D,10},Dark,false,Zero,2);
         Court.Add(Spot.Floor+FVector(0,0,11),{D*.85,D*.85,4},Colors[Spot.Kind],false,Zero,2,true);
@@ -288,6 +387,7 @@ void Relay::BuildCourt(UWorld* World)
     Court.Add({0,0,0},{10000,10000,10000},Sky,false,Zero,4,true);
     for (const auto& Pair : Court.Batches) Pair.Value->RegisterComponent();
 
+    if (State->Built>=0) return;
     auto Light = [World](FRotator Rotation, float Power, uint32 Color, bool Shadow)
     {
         auto* Sun = World->SpawnActor<ADirectionalLight>();
@@ -313,11 +413,25 @@ void Relay::BuildCourt(UWorld* World)
     Fog->SetFogMaxOpacity(.34f);
 }
 
+void ARelayState::Rebuild()
+{
+    if (Built==Arena) return;
+    if (Geometry)
+    {
+        Geometry->Rename(nullptr,nullptr,REN_DontCreateRedirectors|REN_NonTransactional);
+        Geometry->Destroy();
+    }
+    BuildCourt(GetWorld());
+    Built=Arena;
+    UE_LOG(LogTemp,Display,TEXT("RR arena=%d"),Built);
+}
+
 void ARelayState::BeginPlay()
 {
     Super::BeginPlay();
     SetActorHiddenInGame(false);
-    BuildCourt(GetWorld());
+    Rebuild();
+    if (GetWorld()->AllowAudioPlayback()) WarmAudio();
     if (HasAuthority()) BackAt.Init(0,Items().Num());
     if (GetNetMode() == NM_DedicatedServer) return;
     for (const auto& Spot : Items())
@@ -328,7 +442,13 @@ void ARelayState::BeginPlay()
         Tokens.Add(Token);
         const auto White = Ink(0xfff9d9)*2;
         const auto Zero = FRotator::ZeroRotator;
-        if (Spot.Kind == Med)
+        if (Spot.Kind==Core)
+        {
+            Shape(this,Token,0,{},FVector(64),Ink(0xd141ff)*3,FRotator(45,0,45),true);
+            for (int i : {-1,1})
+                Shape(this,Token,0,{0,i*49.,0},{14,14,104},White,FRotator(0,0,i*25),true);
+        }
+        else if (Spot.Kind == Med)
         {
             for (int i=0;i<2;++i)
                 Shape(this,Token,0,{},i?FVector(26,75,25):FVector(26,25,75),Ink(0x36ff99)*2,Zero,true);

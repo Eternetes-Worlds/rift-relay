@@ -11,23 +11,29 @@ using namespace Relay;
 bool ARunner::Foe(const ARunner* Other) const
 {
     const auto* S = GetWorld()->GetGameState<ARelayState>();
-    return S && Other && Other != this && Other->HP > 0 && (!Teams(S->Rule) || Side != Other->Side);
+    return S && Other && Other != this && Other != Original && Other->Original != this && Other->HP > 0 && (!Teams(S->Rule) || Side != Other->Side);
 }
 
 void ARunner::Hit(int Power, ARunner* Source)
 {
     auto* S = GetWorld()->GetGameState<ARelayState>();
-    if (!HasAuthority() || !Source || HP <= 0 || S->Phase != Live) return;
-    if (Source != this && (!Foe(Source) || ProtectedUntil > S->Now())) return;
+    if (!HasAuthority() || !Source || Power<=0 || HP <= 0 || S->Phase != Live) return;
+    if (Source != this && (Source==Original || Source->Original==this || (Teams(S->Rule) && Side==Source->Side) || ProtectedUntil > S->Now())) return;
     int Absorbed = FMath::Min(Armor, Power * 2 / 3);
     int Taken = FMath::Min(Power, HP + Absorbed);
     Armor -= Absorbed;
     HP -= Taken - Absorbed;
-    if (!Bot) NotifyPilot(1, Taken);
+    SparkUntil=S->Now()+.09f;
+    if (!Bot)
+    {
+        const double Angle=(Source->GetActorLocation()-GetActorLocation()).Rotation().Yaw;
+        ReportHit(Taken,Source==this ? -2 : FMath::RoundToInt(FRotator::ClampAxis(Angle)),Source->Alias);
+    }
     if (Source != this)
     {
-        if (S->Now() >= Source->UltEnd) Source->Charge = FMath::Min(100, Source->Charge + (Taken+2)/3);
-        if (!Source->Bot) Source->NotifyPilot(0, Taken);
+        if (!Source->Replica && S->Now() >= Source->UltEnd) Source->Charge = FMath::Min(100, Source->Charge + (Taken+2)/3);
+        auto* Credit=Source->Replica ? Source->Original.Get() : Source;
+        if (IsValid(Credit) && !Credit->Bot) Credit->ReportHit(HP==0 ? -Taken : Taken,-1,Alias);
     }
     if (!HP) S->Frag(this, Source);
 }
@@ -62,6 +68,10 @@ void ARunner::Pickup()
                 Orbs = FMath::Min(16, Orbs + 8);
                 Kit = Orb;
                 break;
+            case Core:
+                if (Charge>=100 || Clock<UltEnd) continue;
+                Charge=FMath::Min(100,Charge+25);
+                break;
             case Pad:
                 if (Clock < PadAt) continue;
                 PadAt = Clock + .8f;
@@ -86,7 +96,16 @@ void ARunner::Shoot()
     FVector From = GetActorLocation() + FVector(0,0,66);
     FVector Start = From + View.RotateVector(FVector(46,15,-11));
     FCollisionQueryParams Query(SCENE_QUERY_STAT(RelayRay), false, this);
-    FireAt = Clock + (Tool == Pulse ? .145f : Tool == Fan ? .72f : .81f) * (Bot ? 1.65f : 1.f);
+    FireAt = Clock + (Tool == Pulse ? .122f : Tool == Fan ? .67f : Tool==Blade ? .37f : .76f) * (Bot ? 2.05f : 1.f);
+    if (Tool==Blade)
+    {
+        const FVector End=From+View.Vector()*190;
+        FHitResult Contact;
+        if (GetWorld()->SweepSingleByChannel(Contact,From,End,FQuat::Identity,ECC_Visibility,FCollisionShape::MakeSphere(29),Query))
+            if (auto* P=Cast<ARunner>(Contact.GetActor())) P->Hit(Double ? 130 : 65,this);
+        Effect(Start,End,10);
+        return;
+    }
     if (Tool == Orb)
     {
         FActorSpawnParameters Params;
@@ -103,6 +122,7 @@ void ARunner::Shoot()
         return;
     }
     const int Count = Tool == Fan ? 9 : 1;
+    TMap<ARunner*, int, TInlineSetAllocator<8>> Impacts;
     for (int n = 0; n < Count; ++n)
     {
         FRotator Aim = View;
@@ -117,10 +137,11 @@ void ARunner::Shoot()
         {
             End = Contact.ImpactPoint;
             auto* P = Cast<ARunner>(Contact.GetActor());
-            if (Foe(P)) P->Hit((Tool == Fan ? 11 : 16) * (Double ? 2 : 1), this);
+            if (Foe(P)) Impacts.FindOrAdd(P)+=(Tool==Fan ? 13 : 18)*(Double ? 2 : 1);
         }
         if (n == 0 || n % 2 == 1) Effect(Start, End, n ? 7 : Tool);
     }
+    for (const auto& Pair : Impacts) Pair.Key->Hit(Pair.Value,this);
     if (Tool == Fan && --Shards <= 0) { Shards = 0; Kit = Pulse; }
 }
 
@@ -163,7 +184,7 @@ void ARunner::Pop(FVector Center)
     auto* S = GetWorld()->GetGameState<ARelayState>();
     if (S->Phase != Live) return;
     Effect(Center,Center,3);
-    for (auto* P : S->Roster())
+    for (auto* P : S->Roster(true))
     {
         if (P->HP <= 0 || !(P == this || Foe(P))) continue;
         FVector Gap = P->GetActorLocation() - Center;
@@ -193,7 +214,7 @@ void ARunner::Think(float Dt)
         ARunner* Mark = nullptr;
         double Best = 5300;
         FCollisionQueryParams Vision(SCENE_QUERY_STAT(RelaySight),false,this);
-        for (auto* P : S->Roster())
+        for (auto* P : S->Roster(true))
         {
             if (!Foe(P)) continue;
             const double D = FVector::Dist(Here,P->GetActorLocation());
@@ -210,7 +231,7 @@ void ARunner::Think(float Dt)
             Kit = Orbs > 0 && Best > 410 && Best < 1850 ? Orb : Shards > 0 && Best < 780 ? Fan : Pulse;
             FVector Aim = Mark->GetActorLocation() - Here - FVector(0,0,66);
             if (Kit == Orb) Aim += Mark->GetVelocity() * (Best/3400.) - FVector(0,0,48);
-            const float Spread = FMath::Min(6.f, float(2300/Best) + 1.2f);
+            const float Spread = FMath::Min(6.f, float(2300/FMath::Max(1.,Best)) + 1.55f);
             FRotator View = Aim.Rotation() + FRotator(FMath::FRandRange(-Spread,Spread), FMath::FRandRange(-Spread,Spread),0);
             BotView = View;
             Controller->SetControlRotation(View);
@@ -235,49 +256,123 @@ void ARunner::Think(float Dt)
             JumpAt = Clock + .9f;
         }
     }
-    AddMovementInput((Goal-Here).GetSafeNormal2D(),1);
+    // On Rift, follow a cross lane before taking the perpendicular one.
+    FVector Waypoint=Goal;
+    if (S->Arena==3 && GetCharacterMovement()->IsMovingOnGround())
+    {
+        const double AX=FMath::Abs(Here.X), AY=FMath::Abs(Here.Y);
+        if (AX>=1420 && AY>140 && FMath::Abs(Goal.X)<1420)
+            Waypoint=FVector(Here.X,0,Here.Z);
+        else if (AY>=1400 && AX>150 && FMath::Abs(Goal.Y)<1400)
+            Waypoint=FVector(0,Here.Y,Here.Z);
+        else if (AX>130 && AY<=240) Waypoint.Y=0;
+        else if (AY>120 && AX<=260) Waypoint.X=0;
+    }
+    AddMovementInput((Waypoint-Here).GetSafeNormal2D(),1);
+}
+
+namespace
+{
+    constexpr int Rate=32000;
+    TArray<int16> Bank[12];
+}
+
+void Relay::WarmAudio()
+{
+    if (!Bank[0].IsEmpty()) return;
+    const float Seconds[]={.21f,.42f,.34f,.65f,.24f,.32f,.52f,.21f,.105f,.23f,.22f,.31f};
+    const float Tones[]={126,89,72,48,342,112,294,660,1320,125,188,880};
+    for (int K=0; K<12; ++K)
+    {
+        auto& Audio=Bank[K];
+        Audio.SetNumUninitialized(FMath::RoundToInt(Seconds[K]*Rate));
+        FRandomStream Noise(481+K);
+        float Phase=0, Low=0, Mid=0;
+        for (int i=0; i<Audio.Num(); ++i)
+        {
+            const float X=float(i)/Audio.Num(), T=float(i)/Rate;
+            const float White=2*Noise.FRand()-1;
+            Low+=.07f*(White-Low);
+            Mid+=.45f*(White-Mid);
+            const float Tail=FMath::Square(1-X);
+            const float Snap=FMath::Exp(-T*155);
+            const bool Bell=K==6 || K==7 || K==8 || K==11;
+            Phase+=2*PI/Rate*Tones[K]*(Bell ? (K==8 ? 1.f : X<.43f ? 1.f : 1.5f) :
+                .75f+1.9f*FMath::Exp(-35*T)+4*Snap);
+            float V;
+            if (Bell)
+                V=.48f*FMath::Sin(Phase)+.24f*FMath::Sin(Phase*1.505f)+.17f*FMath::Sin(Phase*2.35f)+.32f*White*Snap;
+            else if (K==10)
+                V=FMath::Sin(PI*X)*(Mid-Low)*1.8f+.12f*FMath::Sin(Phase);
+            else
+            {
+                const float Body=.63f*FMath::Sin(Phase)+.28f*FMath::Sin(Phase*2.07f);
+                const float Crack=.75f*White*Snap+(Mid-Low)*(K==1 ? .86f : .45f)*FMath::Exp(-T*19);
+                V=Body*FMath::Exp(-5*X)+Crack+Low*(K==3 ? 2.8f : K==9 ? 2.f : 1.f);
+                if (K==0 || K==2) V+=.19f*FMath::Sin(5.03f*Phase)*FMath::Exp(-10*T);
+                if (K==9) V+=.21f*FMath::Sin(Phase*.52f);
+            }
+            Audio[i]=int16(30600*FMath::Clamp(V*Tail*FMath::Min(1.f,T*1500),-1.f,1.f));
+        }
+    }
 }
 
 void Relay::Sound(UWorld* World, int Cue, FVector Pos, bool Local)
 {
-    if (!World || !World->AllowAudioPlayback() || World->GetNetMode() == NM_DedicatedServer) return;
-    constexpr int Rate = 24000;
-    const float Tones[] = {630,295,250,124,460,148,355,815,1000,212};
-    const int K = FMath::Clamp(Cue,0,9);
-    const float Duration = K == 3 || K == 6 ? .36f : K == 0 || K == 8 ? .085f : .19f;
-    TArray<int16> Samples;
-    Samples.SetNumUninitialized(FMath::RoundToInt(Rate*Duration));
-    FRandomStream Noise(200 + K);
-    float Phase = 0;
-    for (int i=0; i<Samples.Num(); ++i)
-    {
-        float T = float(i) / Samples.Num();
-        const float Freq = Tones[K]*(K >= 6 && K != 9 ? .8f+T : 1.55f-1.36f*FMath::Sqrt(T));
-        Phase += 2.f*PI*Freq/Rate;
-        float Sample = .7f*FMath::Sin(Phase) + .25f*FMath::Sin(Phase*2.01f);
-        if (K == 3 || K == 1 || K == 5) Sample += .45f*(Noise.FRand()*2-1);
-        Samples[i] = int16(Sample*12300*(1-T)*(1-T)*FMath::Min(1.f,T*90));
-    }
-    auto* Wave = NewObject<USoundWaveProcedural>();
-    Wave->SetSampleRate(Rate);
-    Wave->NumChannels = 1;
-    Wave->Duration = Duration;
-    Wave->QueueAudio(reinterpret_cast<const uint8*>(Samples.GetData()),Samples.Num()*2);
-    float Volume = .55f;
+    if (!World || !World->AllowAudioPlayback() || World->GetNetMode()==NM_DedicatedServer) return;
+    float Volume=.68f;
     if (!Local)
     {
-        auto* Camera = UGameplayStatics::GetPlayerCameraManager(World,0);
-        if (Camera) Volume *= FMath::Clamp(float(400./FMath::Max(400., FVector::Dist(Camera->GetCameraLocation(),Pos))),.03f,1.f);
+        auto* Camera=UGameplayStatics::GetPlayerCameraManager(World,0);
+        if (!Camera) return;
+        const double Distance=FVector::Dist(Camera->GetCameraLocation(),Pos);
+        if (Distance>3400) return;
+        Volume*=float(310./(480.+Distance));
     }
-    if (auto* Player = UGameplayStatics::SpawnSound2D(World,Wave,Volume))
-        Player->StopDelayed(Duration+.02f);
+    WarmAudio();
+    const auto& Samples=Bank[FMath::Clamp(Cue,0,11)];
+    auto* Wave=NewObject<USoundWaveProcedural>();
+    Wave->SetSampleRate(Rate);
+    Wave->NumChannels=1;
+    Wave->Duration=float(Samples.Num())/Rate;
+    Wave->QueueAudio(reinterpret_cast<const uint8*>(Samples.GetData()),Samples.Num()*2);
+    if (auto* Player=UGameplayStatics::SpawnSound2D(World,Wave,Volume))
+        Player->StopDelayed(Wave->Duration+.03f);
+}
+
+void ARunner::ReportHit_Implementation(int32 Amount,int32 Direction,const FString& Name)
+{
+    const float Clock=GetWorld()->GetTimeSeconds();
+    if (Direction==-1)
+    {
+        Dealt=(Clock-MarkAt<.23f && Victim==Name ? Dealt : 0)+FMath::Abs(Amount);
+        Victim=Name;
+        if (Amount<0) FragsAt=Clock;
+        MarkAt=Clock;
+        Relay::Sound(GetWorld(),Amount<0 ? 11 : 8,GetActorLocation(),true);
+    }
+    else
+    {
+        Received=(Clock-HurtAt<.24f ? Received : 0)+Amount;
+        Bearing=Direction;
+        SelfHit=Direction==-2;
+        HurtAt=Clock;
+        Relay::Sound(GetWorld(),9,GetActorLocation(),true);
+    }
 }
 
 void ARunner::Effect_Implementation(FVector_NetQuantize From, FVector_NetQuantize To, int32 FX)
 {
     if (GetNetMode() == NM_DedicatedServer) return;
-    if (FX <= 2 && IsLocallyControlled()) Kick = 1;
-    if (FX != 7) Relay::Sound(GetWorld(), FX, From, FX <= 2 && IsLocallyControlled());
+    const bool Local = (FX<=2 || FX==10) && IsPlayerControlled() && IsLocallyControlled();
+    if (Local)
+    {
+        Kick=1;
+        ShotAt=GetWorld()->GetTimeSeconds();
+        ShotKit=FX;
+    }
+    if (FX != 7) Relay::Sound(GetWorld(), FX, From, Local);
+    if (FX==10) return;
     if (FX == 0 || FX == 1 || FX == 7)
     {
         const FColor Color = FX == 0 ? FColor(65,236,255) : FColor(255,215,91);
@@ -299,12 +394,15 @@ void ARunner::Effect_Implementation(FVector_NetQuantize From, FVector_NetQuantiz
 void ARunner::NotifyPilot_Implementation(int32 Kind, int32 Value)
 {
     const auto Clock = GetWorld()->GetTimeSeconds();
-    if (Kind == 0) { MarkAt = Clock; Relay::Sound(GetWorld(),8,GetActorLocation(),true); }
-    if (Kind == 1) { HurtAt = Clock; Relay::Sound(GetWorld(),9,GetActorLocation(),true); }
+    if (Kind==4)
+    {
+        Message=TEXT("НАВЕДИТЕСЬ НА KITE ИЛИ ECHO");
+        MessageUntil=Clock+1.4;
+    }
     if (Kind == 2 || Kind == 3)
     {
-        const TCHAR* Names[] = {TEXT("ЗДОРОВЬЕ"),TEXT("БРОНЯ"),TEXT("PRISM"),TEXT("NOVA")};
-        Message = Kind == 2 ? FString(Names[FMath::Clamp(Value,0,3)]) : FString(TEXT("ВЫБРАН  /  ")) + Relay::Hero(Value);
+        const TCHAR* Names[] = {TEXT("ЗДОРОВЬЕ"),TEXT("БРОНЯ"),TEXT("PRISM"),TEXT("NOVA"),TEXT(""),TEXT("ЯДРО   +25%")};
+        Message = Kind == 2 ? FString(Names[FMath::Clamp(Value,0,5)]) : FString(TEXT("ВЫБРАН  /  ")) + Relay::Hero(Value);
         MessageUntil = Clock + 1.2;
         Relay::Sound(GetWorld(),7,GetActorLocation(),true);
     }

@@ -1,4 +1,5 @@
 #include "Relay.h"
+#include "InputKeyEventArgs.h"
 #include "Competitive.h"
 #include "Engine/World.h"
 #include "Engine/Engine.h"
@@ -26,6 +27,11 @@ void ARelayState::TestTick()
     auto* B = Players[1];
     auto* C = Players[2];
     auto* D = Players[3];
+    auto* PC=CastChecked<ARelayPC>(A->GetController());
+    auto Key=[&](FKey Button,bool Down)
+    {
+        PC->InputKey(FInputKeyEventArgs::CreateSimulated(Button,Down?IE_Pressed:IE_Released,Down?1.f:0.f));
+    };
     switch (TestStep++)
     {
         case 0:
@@ -77,8 +83,11 @@ void ARelayState::TestTick()
             Expect(A->Armor == 30 && A->HP == 68,TEXT("armor absorbs 2/3"));
             A->SetActorLocation(FVector(0,0,94));
             A->Pickup();
+            Expect(A->Charge==25 && BackAt.Last()>Now(),TEXT("central charge"));
+            A->SetActorLocation(Items()[0].Floor+FVector(0,0,94));
+            A->Pickup();
             Expect(A->Kit == Orb && A->Orbs == 8,TEXT("shared Nova"));
-            A->Pop(FVector(0,0,10));
+            A->Pop(Items()[0].Floor+FVector(0,0,10));
             Expect(A->GetCharacterMovement()->PendingLaunchVelocity.Z > 900,TEXT("blast jump"));
             A->Charge = 100;
             A->Ability(true);
@@ -128,6 +137,101 @@ void ARelayState::TestTick()
             D->Hit(500,C);
             CheckResult();
             Expect(Phase == Results && Blue == 1,TEXT("LTS last team"));
+            GM->BeginMatch(DM,3,15,1,2,1);
+            SetPhase(Live,60);
+            break;
+        case 6:
+        {
+            A->Charge=100;
+            A->Ability(true);
+            auto All=Roster(true);
+            auto* Copy=All[0];
+            Expect(All.Num()==5 && Roster().Num()==4 && Copy->Replica && Copy->GetController() && !Copy->Foe(A),TEXT("Twin AI and scoreboard"));
+            if (Copy->Replica)
+            {
+                D->Hit(500,Copy);
+                Expect(A->Kills==1,TEXT("Twin credit"));
+                Copy->Hit(500,B);
+                Expect(B->Kills==0 && Roster(true).Num()==4,TEXT("double has no score"));
+            }
+            A->ClearPower();
+            A->Charge=100;
+            A->GetController()->SetControlRotation(FRotator(60,0,0));
+            A->Alternative();
+            Expect(A->Charge==100,TEXT("missed copy refund"));
+            B->SetActorLocation(A->GetActorLocation()+FVector(155,0,0));
+            A->GetController()->SetControlRotation(FRotator(-23,0,0));
+            A->Select(Blade);
+            A->Alternative();
+            Expect(A->Hero==B->Hero && A->Charge==0 && A->UltEnd>Now(),TEXT("Twin borrow"));
+            A->ClearPower();
+            Expect(A->Hero==2 && A->Kit==Blade,TEXT("Twin restore"));
+            A->Shoot();
+            Expect(B->HP==35 && A->Dealt==65,TEXT("Edge and hit feedback"));
+            break;
+        }
+        case 7:
+        case 8:
+        case 9:
+        case 10:
+        {
+            int NextMap=(Arena+1)%5;
+            GM->BeginMatch(DM,3,15,1,0,NextMap);
+            Expect(Built==NextMap && IsValid(Geometry),TEXT("arena rebuild"));
+            for (auto& Point : Items())
+            {
+                FHitResult Floor;
+                Expect(GetWorld()->LineTraceSingleByChannel(Floor,Point.Floor+FVector(0,0,30),Point.Floor-FVector(0,0,20),ECC_WorldStatic),
+                    TEXT("pickup floor"));
+            }
+            break;
+        }
+        case 11:
+            SetPhase(Live,60);
+            Key(EKeys::W,true);
+            TestTime=Now()+.35f;
+            break;
+        case 12:
+            UE_LOG(LogTemp,Display,TEXT("RR CONTROL run=%.1f"),A->GetVelocity().Size2D());
+            Expect(FMath::IsNearlyEqual(A->GetVelocity().Size2D(),1150.,3.),TEXT("run speed"));
+            Key(EKeys::Four,true);
+            TestTime=Now()+.25f;
+            break;
+        case 13:
+            UE_LOG(LogTemp,Display,TEXT("RR CONTROL blade=%.1f"),A->GetVelocity().Size2D());
+            Expect(A->Kit==Blade && A->GetVelocity().Size2D()>1480,TEXT("blade speed"));
+            Key(EKeys::SpaceBar,true);
+            TestTime=Now()+.1f;
+            break;
+        case 14:
+            Key(EKeys::W,false);
+            Key(EKeys::D,true);
+            TestTime=Now()+.12f;
+            break;
+        case 15:
+            PC->SetControlRotation(FRotator(0,19,0));
+            TestTime=Now()+.12f;
+            break;
+        case 16:
+            UE_LOG(LogTemp,Display,TEXT("RR CONTROL strafe=%.1f"),A->GetVelocity().Size2D());
+            Expect(A->GetVelocity().Size2D()>1650,TEXT("air strafe and yaw"));
+            Key(EKeys::F1,true);
+            TestTime=Now()+.1f;
+            break;
+        case 17:
+            Expect(PC->Menu() && PC->bShowMouseCursor && !A->Hopping && !PC->IsInputKeyDown(EKeys::D),TEXT("menu flush and cursor"));
+            Key(EKeys::F1,false);
+            Key(EKeys::F1,true);
+            TestTime=Now()+.1f;
+            break;
+        case 18:
+            Key(EKeys::H,true);
+            TestTime=Now()+.9f;
+            break;
+        case 19:
+            Expect(PC->ThirdPerson && !PC->Menu() && !PC->bShowMouseCursor,TEXT("resume and camera"));
+            UE_LOG(LogTemp,Display,TEXT("RR CONTROL stopped=%.1f"),A->GetVelocity().Size2D());
+            Expect(A->GetVelocity().Size2D()<1,TEXT("no held input after close"));
             UE_LOG(LogTemp, Display, TEXT("RR TEST COMPLETE"));
             bTest = false;
             FPlatformMisc::RequestExit(false);

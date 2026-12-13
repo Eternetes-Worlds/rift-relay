@@ -67,18 +67,21 @@ void ARelayMode::StartPlay()
     S->bAuto = FParse::Param(FCommandLine::Get(), TEXT("RRPlay"));
     if (S->bTest || S->bAuto || IsRunningDedicatedServer())
     {
-        int32 R = 0, N = 5, L = 0, T = 5;
+        int32 R = 0, N = 5, L = 0, T = 5, Map = 0;
+        FParse::Value(FCommandLine::Get(), TEXT("RRArena="), Map);
         FParse::Value(FCommandLine::Get(), TEXT("RRMode="), R);
         FParse::Value(FCommandLine::Get(), TEXT("RRBots="), N);
         FParse::Value(FCommandLine::Get(), TEXT("RRTarget="), L);
         FParse::Value(FCommandLine::Get(), TEXT("RRMinutes="), T);
-        BeginMatch(R, N, L > 0 ? L : Survival(R) ? 3 : 15, T, 0);
+        BeginMatch(R, N, L > 0 ? L : Survival(R) ? 3 : 15, T, 0, Map);
     }
 }
 
-void ARelayMode::BeginMatch(int RuleId, int Bots, int Target, int Minutes, int Hero)
+void ARelayMode::BeginMatch(int RuleId, int Bots, int Target, int Minutes, int Hero, int Map)
 {
     auto* S = GetGameState<ARelayState>();
+    S->Arena = FMath::Clamp(Map,0,4);
+    S->Rebuild();
     S->Rule = FMath::Clamp(RuleId, 0, 3);
     S->Minutes = FMath::Clamp(Minutes, 1, 15);
     S->Target = FMath::Clamp(Target, 1, 50);
@@ -112,7 +115,7 @@ void ARelayMode::BeginMatch(int RuleId, int Bots, int Target, int Minutes, int H
         P->ID = NextID++;
         P->Bot = true;
         P->Alias = Names[i];
-        P->NextHero = (i / 2 + 1) % 2;
+        P->NextHero = (i / 2 + 1) % 3;
         P->Side = P->ID % 2;
         P->SpawnDefaultController();
     }
@@ -128,6 +131,7 @@ ARelayState::ARelayState()
 void ARelayState::GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& OutLifetimeProps) const
 {
     Super::GetLifetimeReplicatedProps(OutLifetimeProps);
+    DOREPLIFETIME(ARelayState, Arena);
     DOREPLIFETIME(ARelayState, Rule);
     DOREPLIFETIME(ARelayState, Phase);
     DOREPLIFETIME(ARelayState, Round);
@@ -142,11 +146,11 @@ void ARelayState::GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& OutLifet
     DOREPLIFETIME(ARelayState, BackAt);
 }
 
-TArray<ARunner*> ARelayState::Roster() const
+TArray<ARunner*> ARelayState::Roster(bool Copies) const
 {
     TArray<ARunner*> Pilots;
     for (TActorIterator<ARunner> It(GetWorld()); It; ++It)
-        if (It->ID >= 0) Pilots.Add(*It);
+        if (It->ID >= 0 || (Copies && It->Replica)) Pilots.Add(*It);
     Pilots.Sort([](const ARunner& A, const ARunner& B){return A.ID < B.ID;});
     return Pilots;
 }
@@ -161,6 +165,7 @@ void ARelayState::SetPhase(int Value, float Duration)
 
 void ARelayState::NewRound()
 {
+    for (auto* P : Roster(true)) if (P->Replica) P->RemoveCopy();
     Round++;
     Banner.Empty();
     Feed.Empty();
@@ -192,6 +197,8 @@ void ARelayState::Respawn(ARunner* P)
             if (Space > Best) { Best = Space; Start = Location; }
         }
     }
+    P->ClearPower();
+    if (!P->Bot && P->HasActorBegunPlay()) P->ResetControls();
     P->HP = 100;
     P->Armor = P->Shards = P->Orbs = P->Kit = 0;
     P->Hero = P->NextHero;
@@ -211,6 +218,9 @@ void ARelayState::Respawn(ARunner* P)
 
 void ARelayState::Frag(ARunner* Lost, ARunner* By)
 {
+    if (Lost->Replica) { Lost->RemoveCopy(); return; }
+    if (By && By->Replica) By=By->Original;
+    Lost->ClearPower();
     Lost->Falls++;
     Lost->Firing = false;
     Lost->ReturnAt = Survival(Rule) ? 0 : Now() + 2;
@@ -300,6 +310,21 @@ void ARelayState::Tick(float Dt)
         Token->SetWorldLocationAndRotation(Items()[i].Floor + FVector(0,0,83 + 9 * FMath::Sin(3*Clock + i)), FRotator(0, 85*Clock, 0));
     }
 #if !UE_BUILD_SHIPPING
+    static const bool Benchmark=FParse::Param(FCommandLine::Get(),TEXT("RRBenchmark"));
+    if (Benchmark && GetNetMode()==NM_Standalone && bAuto)
+    {
+        static TArray<float> FrameTimes;
+        if (GetWorld()->TimeSeconds>4) FrameTimes.Add(Dt*1000.f);
+        if (GetWorld()->TimeSeconds>24 && !FrameTimes.IsEmpty())
+        {
+            FrameTimes.Sort();
+            const int N=FrameTimes.Num();
+            UE_LOG(LogTemp,Display,TEXT("RR BENCH frames=%d median=%.2f p95=%.2f p99=%.2f max=%.2f ms audio=%d"),N,
+                FrameTimes[N/2],FrameTimes[N*95/100],FrameTimes[N*99/100],FrameTimes.Last(),int(GetWorld()->AllowAudioPlayback()));
+            bAuto=false;
+            FPlatformMisc::RequestExit(false);
+        }
+    }
     static const bool NetCheck = FParse::Param(FCommandLine::Get(),TEXT("RRNetCheck"));
     if (NetCheck)
     {
@@ -323,7 +348,7 @@ void ARelayState::Tick(float Dt)
             }
             if (Elapsed > 5)
             {
-                UE_LOG(LogTemp,Display,TEXT("RR NETWORK CLIENT phase=%d rule=%d pilots=%d items=%d pawn=%s"),Phase,Rule,Roster().Num(),BackAt.Num(),P ? *P->Alias : TEXT("missing"));
+                UE_LOG(LogTemp,Display,TEXT("RR NETWORK CLIENT phase=%d rule=%d arena=%d pilots=%d items=%d pawn=%s"),Phase,Rule,Built,Roster().Num(),BackAt.Num(),P ? *P->Alias : TEXT("missing"));
                 FPlatformMisc::RequestExit(false);
             }
         }

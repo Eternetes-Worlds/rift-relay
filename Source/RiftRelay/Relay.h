@@ -17,8 +17,8 @@ namespace Relay
 {
     enum Rule { DM, TDM, LMS, LTS };
     enum Phase { Lobby, Ready, Live, Break, Results };
-    enum Item { Med, Shield, Burst, Nova, Pad };
-    enum Kit { Pulse, Fan, Orb };
+    enum Item { Med, Shield, Burst, Nova, Pad, Core };
+    enum Kit { Pulse, Fan, Orb, Blade };
     inline bool Teams(int RuleId) { return RuleId == TDM || RuleId == LTS; }
     inline bool Survival(int RuleId) { return RuleId == LMS || RuleId == LTS; }
     inline const TCHAR* RuleName(int Id)
@@ -26,8 +26,8 @@ namespace Relay
         const TCHAR* Names[] = { TEXT("Deathmatch"), TEXT("Team Deathmatch"), TEXT("Last Man Standing"), TEXT("Last Team Standing") };
         return Names[FMath::Clamp(Id, 0, 3)];
     }
-    inline const TCHAR* Hero(int Id) { return Id == 0 ? TEXT("KITE") : TEXT("ECHO"); }
-    inline const TCHAR* KitName(int Id) { return Id == Pulse ? TEXT("PULSE") : Id == Fan ? TEXT("PRISM") : TEXT("NOVA"); }
+    inline const TCHAR* Hero(int Id) { return Id == 0 ? TEXT("KITE") : Id == 1 ? TEXT("ECHO") : TEXT("TWIN"); }
+    inline const TCHAR* KitName(int Id) { return Id == Pulse ? TEXT("PULSE") : Id == Fan ? TEXT("PRISM") : Id == Orb ? TEXT("NOVA") : TEXT("EDGE"); }
     inline FLinearColor Ink(uint32 RGB) { return FLinearColor::FromSRGBColor(FColor(RGB >> 16, RGB >> 8, RGB, 255)); }
     inline FLinearColor Side(int Id) { return Ink(Id == 0 ? 0x41ebff : 0xff694b); }
     struct Spot
@@ -38,7 +38,13 @@ namespace Relay
     };
     const TArray<Spot>& Items();
     const TArray<FVector>& Starts();
+    inline const TCHAR* ArenaName(int Index)
+    {
+        const TCHAR* Names[] = { TEXT("Гелиодром"), TEXT("Акведук"), TEXT("Палата приливов"), TEXT("Разлом"), TEXT("Бастион") };
+        return Names[FMath::Clamp(Index,0,4)];
+    }
     void BuildCourt(UWorld* World);
+    void WarmAudio();
     void Tint(UStaticMeshComponent* Part, FLinearColor Color, bool Glow = false);
     UStaticMeshComponent* Shape(AActor* Owner, USceneComponent* Parent, int Mesh, FVector P,
         FVector Size, FLinearColor Color, FRotator R = FRotator::ZeroRotator, bool Glow = false);
@@ -56,7 +62,7 @@ public:
     virtual AActor* ChoosePlayerStart_Implementation(AController* Player) override;
     virtual void HandleStartingNewPlayer_Implementation(APlayerController* Player) override;
     virtual void Logout(AController* Exiting) override;
-    void BeginMatch(int Rule, int Bots, int Target, int Minutes, int Hero);
+    void BeginMatch(int Rule, int Bots, int Target, int Minutes, int Hero, int Arena = 0);
     int NextID = 0;
 };
 
@@ -69,6 +75,10 @@ public:
     virtual void BeginPlay() override;
     virtual void Tick(float Dt) override;
     virtual void GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& Out) const override;
+    UPROPERTY(ReplicatedUsing=Rebuild) int32 Arena = 0;
+    UFUNCTION() void Rebuild();
+    UPROPERTY(Transient) TObjectPtr<AActor> Geometry;
+    int Built = -1;
     UPROPERTY(Replicated) int32 Rule = 0;
     UPROPERTY(Replicated) int32 Phase = 0;
     UPROPERTY(Replicated) int32 Round = 0;
@@ -83,7 +93,7 @@ public:
     UPROPERTY(Replicated) TArray<float> BackAt;
     UPROPERTY(Transient) TArray<TObjectPtr<USceneComponent>> Tokens;
     float Now() const { return GetServerWorldTimeSeconds(); }
-    TArray<ARunner*> Roster() const;
+    TArray<ARunner*> Roster(bool Copies = false) const;
     void NewRound();
     void Finish(ARunner* Winner, int Side, bool Draw);
     void Frag(ARunner* Lost, ARunner* By);
@@ -106,7 +116,15 @@ public:
     virtual void PlayerTick(float Delta) override;
     virtual void BeginPlay() override;
     virtual void UpdateRotation(float DeltaTime) override;
+    virtual bool InputKey(const FInputKeyEventArgs& Params) override;
+    virtual void FlushPressedKeys() override;
+    virtual bool ShouldFlushKeysWhenViewportFocusChanges() const override { return true; }
+    void MouseMode();
     bool Menu() const;
+    bool ThirdPerson = false, MenuRequested = false, ConfirmExit = false;
+    int Arena = 0, Hover = -1;
+    float MouseX = -1, MouseY = -1, LastX = -1, LastY = -1;
+    void MenuInput();
     void Change(int Dir);
     int Row = 0, Rule = 0, Bots = 5, Target = 15, Minutes = 5, Hero = 0;
     bool bSetup = false;
@@ -135,6 +153,26 @@ public:
     UPROPERTY(VisibleAnywhere) TObjectPtr<UCameraComponent> Eyes;
     UPROPERTY(Transient) TObjectPtr<USceneComponent> Model;
     UPROPERTY(Transient) TObjectPtr<USceneComponent> Hand;
+    UPROPERTY(Transient) TObjectPtr<USceneComponent> Edge;
+    UPROPERTY(Transient) TObjectPtr<UStaticMeshComponent> Flash;
+    UPROPERTY(Replicated) TObjectPtr<ARunner> Original;
+    UPROPERTY(Replicated) bool Replica = false;
+    UPROPERTY(Replicated) int32 PowerMode = 0;
+    UPROPERTY(Replicated) float SparkUntil = 0;
+    UFUNCTION(Server, Reliable) void Alternative();
+    void ClearPower();
+    void RemoveCopy();
+    void SetPerspective(bool Visible);
+    void Fourth();
+    float ShotAt = -10, FragsAt = -10;
+    int Dealt = 0, Received = 0, Bearing = -1;
+    bool SelfHit = false, BodyShown = false;
+    int ShotKit = 0;
+    FString Victim;
+    UFUNCTION(Client, Unreliable) void ReportHit(int32 Amount, int32 Direction, const FString& Name);
+    int SavedKit=0, SavedShards=0, SavedOrbs=0;
+    void OtherPower();
+    UFUNCTION(Client, Reliable) void ResetControls();
     UPROPERTY(Transient) TArray<TObjectPtr<UStaticMeshComponent>> Plates;
     UPROPERTY(Transient) TArray<TObjectPtr<UStaticMeshComponent>> Vanes;
     UPROPERTY(Transient) TArray<TObjectPtr<UStaticMeshComponent>> Crest;
@@ -225,5 +263,6 @@ private:
     void Scoreboard(ARelayState* S, ARunner* P);
     void Overlay(ARelayState* S, ARunner* P);
     UPROPERTY(Transient) TObjectPtr<UFont> Face;
+    UPROPERTY(Transient) TObjectPtr<UTexture2D> Logo;
     float ScaleUI = 1, WUI = 0, HUI = 0;
 };

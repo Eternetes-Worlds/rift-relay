@@ -17,13 +17,14 @@ void ARunner::BuildModel()
     };
     Model = Joint(GetRootComponent(),FVector::ZeroVector);
     Hand = Joint(Eyes,FVector(37,16,-14));
+    Edge = Joint(Eyes,FVector(34,17,-16));
     const auto Shell = Ink(0xf3e7d4), Metal = Ink(0x1d2c49), Black = Ink(0x0d152c);
     const auto Gold = Ink(0xffac20), Light = Ink(0x58ffff)*3;
     const auto Zero = FRotator::ZeroRotator;
     auto Put = [&](USceneComponent* Parent,int Kind,FVector P,FVector Size,FLinearColor Color,FRotator R = FRotator::ZeroRotator,bool Glow=false)
     {
         auto* C = Shape(this,Parent,Kind,P,Size,Color,R,Glow);
-        if (Parent == Hand) { C->SetOnlyOwnerSee(true); C->SetCastShadow(false); }
+        if (Parent == Hand || Parent == Edge) { C->SetOnlyOwnerSee(true); C->SetCastShadow(false); }
         else C->SetOwnerNoSee(true);
         return C;
     };
@@ -34,7 +35,18 @@ void ARunner::BuildModel()
     Put(Model,1,{11,0,62},{41,51,31},Black);
     Put(Model,1,{19,0,64},{27,45,9},Light,Zero,true);
     Plates.Add(Put(Model,0,{-21,0,27},{17,41,58},Gold,FRotator(8,0,0)));
-    Put(Model,0,{-31,0,28},{5,24,17},Light,Zero,true);
+    Put(Model,0,{-38,0,27},{7,36,31},Black,FRotator(8,0,0));
+    Put(Model,0,{-42,0,27},{2,25,22},Metal,FRotator(8,0,0));
+    Put(Model,0,{-44,0,27},{3,8,21},Light,FRotator(8,0,26),true);
+    Put(Model,1,{-5,0,59},{48,57,27},Metal);
+    Put(Model,0,{-28,0,60},{4,20,5},Light,Zero,true);
+    for (int Sign : {-1,1})
+    {
+        Put(Model,0,{-21,Sign*29.,31},{7,11,21},Metal,FRotator(0,0,-Sign*14));
+        Put(Model,0,{-25,Sign*29.,35},{4,8,3},Light,Zero,true);
+        Put(Model,0,{-32,Sign*17.,5},{11,12,16},Black);
+        Put(Model,0,{-38,Sign*17.,5},{4,9,4},Gold);
+    }
     Put(Model,0,{42,10,23},{59,17,18},Black);
     Put(Model,0,{58,10,26},{34,18,14},Shell);
     Put(Model,0,{73,10,26},{7,12,10},Light,Zero,true);
@@ -50,6 +62,7 @@ void ARunner::BuildModel()
         Put(Model,1,{32,Sign*15.,12},{22,18,18},Black);
         Crest.Add(Put(Model,0,{-23,Sign*30.,47},{11,10,57},Gold,FRotator(-22,0,-Sign*30)));
         Crest.Add(Put(Model,2,{0,Sign*29.,61},{29,29,6},Light,FRotator(0,0,90),true));
+        Crest.Add(Put(Model,0,{-12,Sign*23.,74},{11,7,32},Light,FRotator(-35,0,0),true));
         Plates.Add(Put(Model,2,{0,Sign*26.,61},{22,22,10},Gold,FRotator(0,0,90)));
     }
     // Modular first-person emitter. Three silhouettes share the same chassis.
@@ -76,8 +89,25 @@ void ARunner::BuildModel()
     }
     Vanes.Add(Put(Hand,2,{12,0,1},{15,15,7},Metal,FRotator(90,0,0)));
     Vanes.Add(Put(Hand,2,{11,0,1},{15.5,15.5,3},Ink(0xff5022)*3,FRotator(90,0,0),true));
+    Flash=Put(Hand,1,{25,0,1.5},{17,6,6},Light,Zero,true);
+    Put(Edge,1,{-5,1,-7},{20,11,12},Metal);
+    Put(Edge,2,{0,0,-1},{5,5,21},Black,FRotator(25,0,0));
+    Put(Edge,0,{-3,0,6},{14,4,2},Gold,FRotator(25,0,0));
+    Put(Edge,0,{-7,0,15},{6,1.8,20},Shell,FRotator(23,0,0));
+    Put(Edge,0,{-8,0,16},{2,2,23},Light,FRotator(14,0,0),true);
+    Put(Edge,3,{-11,0,26},{6,1.8,9},Shell,FRotator(23,0,0));
     Beacon = Shape(this,nullptr,2,{},FVector(84,84,8),Light,Zero,true);
     Beacon->SetVisibility(false);
+}
+
+void ARunner::SetPerspective(bool Visible)
+{
+    if (!Model || BodyShown==Visible) return;
+    BodyShown=Visible;
+    TArray<USceneComponent*> Parts;
+    Model->GetChildrenComponents(true,Parts);
+    for (auto* C : Parts)
+        if (auto* MeshPart=Cast<UStaticMeshComponent>(C)) MeshPart->SetOwnerNoSee(!Visible);
 }
 
 void ARunner::Animate(float Dt)
@@ -88,6 +118,10 @@ void ARunner::Animate(float Dt)
     if (Show != Model->IsVisible()) Model->SetVisibility(Show,true);
     const auto* PC = Cast<ARelayPC>(GetController());
     bool Local = Show && IsPlayerControlled() && IsLocallyControlled() && S->Phase != Results && (!PC || !PC->Menu());
+    Local=Local && (!PC || !PC->ThirdPerson);
+    const bool BladeOut=Local && Kit==Blade;
+    if (BladeOut!=Edge->IsVisible()) Edge->SetVisibility(BladeOut,true);
+    Local=Local && !BladeOut;
     bool KitChanged = LastKit != Kit;
     if (Local != Hand->IsVisible() || KitChanged)
     {
@@ -95,19 +129,22 @@ void ARunner::Animate(float Dt)
         for (int i=0; i<Vanes.Num(); ++i) Vanes[i]->SetVisibility(Local && Kit == (i<2 ? Fan : Orb));
         LastKit = Kit;
     }
+    const bool Lit=Local && GetWorld()->TimeSeconds-ShotAt<.048;
+    if (Lit!=Flash->IsVisible()) Flash->SetVisibility(Lit);
     bool Anchored = AnchorUntil > S->Now();
     if (Beacon->IsVisible()!=Anchored) Beacon->SetVisibility(Anchored);
     if (Anchored) Beacon->SetWorldLocation(Anchor-FVector(0,0,82));
     bool Ult = UltEnd > S->Now();
-    const int Paint = (Teams(S->Rule) ? Side : 1) + Hero*2 + (Ult ? 4 : 0);
+    const bool Struck=SparkUntil>S->Now();
+    const int Paint = (Teams(S->Rule) ? Side : 1) + Hero*2 + (Ult ? 8 : 0) + (Struck ? 16 : 0);
     if (Show)
     {
         for (int i=0; i<Crest.Num(); ++i)
-            if (Crest[i]->IsVisible() != (Hero == i%2)) Crest[i]->SetVisibility(Hero == i%2);
+            if (Crest[i]->IsVisible() != (Hero == i%3)) Crest[i]->SetVisibility(Hero == i%3);
     }
     if (LastPaint != Paint)
     {
-        const auto Color = Ult ? Ink(0xffda19)*2 : Relay::Side(Paint%2);
+        const auto Color = Struck ? FLinearColor::White*6 : Replica ? Ink(0xb467ff)*3 : Ult ? Ink(0xffda19)*2 : (Teams(S->Rule) || !IsPlayerControlled() || !IsLocallyControlled() ? Relay::Side(Paint%2) : Ink(0x169f9b));
         for (auto C : Plates) Tint(C,Color,true);
         Plates[1]->SetRelativeScale3D(Hero == 0 ? FVector(.17,.41,.58) : FVector(.32,.54,.35));
         LastPaint = Paint;
@@ -117,9 +154,13 @@ void ARunner::Animate(float Dt)
     float Swing = FMath::Sin(Step)*Run;
     for (int i=0;i<Legs.Num();++i) Legs[i]->SetRelativeRotation(FRotator((i?1:-1)*Swing*36,0,0));
     Kick = FMath::Max(0.f,Kick - Dt*7.5f);
+    if (BladeOut)
+        Edge->SetRelativeTransform(FTransform(FRotator(-22+Kick*46,6-Kick*35,12+Swing*4),
+            FVector(39+Kick*9,19-22*Kick+.8*Swing,-19+.9*FMath::Abs(Swing))));
     if (Local)
     {
-        Hand->SetRelativeLocation(FVector(37-Kick*3,16+.55*Swing,-14+.65*FMath::Abs(Swing)));
-        Hand->SetRelativeRotation(FRotator(2+Kick*4,-5,2*Swing));
+        const float Recoil=Kick*Kick*(ShotKit==0 ? .64f : 1.3f);
+        Hand->SetRelativeLocation(FVector(37-Recoil*6,16+.55*Swing,-14+.65*FMath::Abs(Swing)));
+        Hand->SetRelativeRotation(FRotator(2+Recoil*10,-5,2*Swing));
     }
 }

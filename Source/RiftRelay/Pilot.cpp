@@ -6,26 +6,61 @@
 #include "Engine/World.h"
 #include "Net/UnrealNetwork.h"
 
+#include "InputKeyEventArgs.h"
+#include "Engine/GameViewportClient.h"
+#include "UnrealClient.h"
+#include "Kismet/KismetSystemLibrary.h"
+
 using namespace Relay;
 
 void ARelayPC::BeginPlay()
 {
     Super::BeginPlay();
-    if (IsLocalController())
-    {
-        SetInputMode(FInputModeGameOnly());
-        bShowMouseCursor = false;
-    }
+    if (IsLocalController()) MouseMode();
 }
 
 bool ARelayPC::Menu() const
 {
     auto* S = GetWorld()->GetGameState<ARelayState>();
-    return S && HasAuthority() && (S->Phase == Lobby || bSetup);
+    return S && (bSetup || (HasAuthority() && S->Phase == Lobby));
+}
+
+bool ARelayPC::InputKey(const FInputKeyEventArgs& Args)
+{
+    // Do not forward the menu key to the development console.
+    if (Args.Key == EKeys::F1 || Args.Key == EKeys::Escape)
+    {
+        if (Args.Event == IE_Pressed) MenuRequested = true;
+        return true;
+    }
+    return Super::InputKey(Args);
+}
+
+void ARelayPC::FlushPressedKeys()
+{
+    Super::FlushPressedKeys();
+    if (auto* P = Cast<ARunner>(GetPawn()))
+    {
+        P->ConsumeMovementInputVector();
+        P->Release();
+        if (IsLocalController() && P->HasActorBegunPlay()) P->FireUp();
+    }
+}
+
+void ARelayPC::MouseMode()
+{
+    FlushPressedKeys();
+    bShowMouseCursor = Menu();
+    if (bShowMouseCursor)
+        SetInputMode(FInputModeGameAndUI().SetHideCursorDuringCapture(false).SetLockMouseToViewportBehavior(EMouseLockMode::DoNotLock));
+    else SetInputMode(FInputModeGameOnly().SetConsumeCaptureMouseDown(false));
+    Hover = -1;
+    ConfirmExit = false;
 }
 
 void ARelayPC::Change(int Dir)
 {
+    if (!HasAuthority() && Row != 2 && Row < 6) return;
     switch (Row)
     {
         case 0:
@@ -33,11 +68,76 @@ void ARelayPC::Change(int Dir)
             Target = Survival(Rule) ? 3 : 15;
             Minutes = Survival(Rule) ? 2 : 5;
             break;
-        case 1: Hero = 1 - Hero; break;
-        case 2: Bots = (Bots + 10 + Dir) % 10; break;
-        case 3: Target = FMath::Clamp(Target + Dir, 1, 50); break;
-        case 4: Minutes = FMath::Clamp(Minutes + Dir, 1, 15); break;
-        case 5: Sens = FMath::Clamp(Sens + 0.1f*Dir, .2f, 4.f); break;
+        case 1:
+        {
+            Arena = (Arena+5+Dir)%5;
+            auto* S=GetWorld()->GetGameState<ARelayState>();
+            if (S && S->Phase==Lobby)
+            {
+                S->Arena=Arena;
+                S->Rebuild();
+            }
+            break;
+        }
+        case 2: Hero = (Hero + 3 + Dir) % 3; break;
+        case 3: Bots = (Bots + 10 + Dir) % 10; break;
+        case 4: Target = FMath::Clamp(Target + Dir, 1, 50); break;
+        case 5: Minutes = FMath::Clamp(Minutes + Dir, 1, 15); break;
+        case 6: Sens = FMath::Clamp(Sens + 0.1f*Dir, .2f, 4.f); break;
+        case 7: ConsoleCommand(TEXT("TOGGLEFULLSCREEN")); break;
+    }
+}
+
+void ARelayPC::MenuInput()
+{
+    auto Press = [&](FKey K){ return WasInputKeyJustPressed(K); };
+    int32 W=0, H=0;
+    GetViewportSize(W,H);
+    const float Scale = FMath::Min(H/800.f,W/1170.f);
+    float MX, MY;
+    Hover = -1;
+    bool Click = Press(EKeys::LeftMouseButton), Back = Press(EKeys::RightMouseButton);
+    if (Scale > 0 && GetMousePosition(MX,MY))
+    {
+        MouseX = MX/Scale - 48;
+        MouseY = (MY-H*.5f)/Scale + 372;
+        if (MouseX>=0 && MouseX<480)
+        {
+            if (MouseY>=180 && MouseY<548) Hover = int((MouseY-180)/46);
+            if (MouseY>=566 && MouseY<622) Hover = 8;
+            if (MouseY>=634 && MouseY<684) Hover = MouseX<240 ? 9 : 10;
+        }
+        if (Hover>=0 && Hover<8 && (Click || Back || MX!=LastX || MY!=LastY)) Row=Hover;
+        LastX=MX; LastY=MY;
+    }
+    if (Click && Hover==10)
+    {
+        if (ConfirmExit) UKismetSystemLibrary::QuitGame(this,this,EQuitPreference::Quit,false);
+        ConfirmExit=true;
+        return;
+    }
+    if (Click || Back || Hover!=10) ConfirmExit=false;
+    if (Press(EKeys::Up) || Press(EKeys::W)) Row = (Row + 7) % 8;
+    if (Press(EKeys::Down) || Press(EKeys::S)) Row = (Row + 1) % 8;
+    if (Press(EKeys::Left) || Press(EKeys::A)) Change(-1);
+    if (Press(EKeys::Right) || Press(EKeys::D)) Change(1);
+    if (Hover>=0 && Hover<8)
+    {
+        if (Click || Back) Change(Back || MouseX<246 ? -1 : 1);
+        if (Press(EKeys::MouseScrollUp)) Change(1);
+        if (Press(EKeys::MouseScrollDown)) Change(-1);
+    }
+    const bool Start = (Press(EKeys::Enter) && !IsInputKeyDown(EKeys::LeftAlt) && !IsInputKeyDown(EKeys::RightAlt)) || (Click && Hover==8);
+    if (Start || (Click && Hover==9 && bSetup))
+    {
+        if (Start && HasAuthority())
+            GetWorld()->GetAuthGameMode<ARelayMode>()->BeginMatch(Rule,Bots,Target,Minutes,Hero,Arena);
+        else if (Start)
+        {
+            if (auto* P=Cast<ARunner>(GetPawn())) P->ChooseHero(Hero);
+        }
+        bSetup = false;
+        MouseMode();
     }
 }
 
@@ -49,32 +149,34 @@ void ARelayPC::PlayerTick(float Delta)
     auto* P = Cast<ARunner>(GetPawn());
     if (!S || !P) return;
     auto Press = [&](FKey K){ return WasInputKeyJustPressed(K); };
-    if (HasAuthority() && ((Press(EKeys::F1) && S->Phase != Lobby) || (S->Phase == Results && Press(EKeys::Enter) && !bSetup)))
+    if (MenuRequested || (HasAuthority() && S->Phase==Results && !bSetup && Press(EKeys::Enter)))
     {
+        MenuRequested = false;
+        if (S->Phase==Lobby && HasAuthority()) { ConfirmExit=false; return; }
         bSetup = !bSetup;
-        P->FireUp();
-        P->Release();
+        if (bSetup)
+        {
+            Hero=P->NextHero;
+            if (!HasAuthority()) { Rule=S->Rule; Arena=S->Arena; Target=S->Target; Minutes=S->Minutes; Row=2; }
+        }
+        MouseMode();
         return;
     }
-    if (Menu())
-    {
-        if (Press(EKeys::Up) || Press(EKeys::W)) Row = (Row + 5) % 6;
-        if (Press(EKeys::Down) || Press(EKeys::S)) Row = (Row + 1) % 6;
-        if (Press(EKeys::Left) || Press(EKeys::A)) Change(-1);
-        if (Press(EKeys::Right) || Press(EKeys::D)) Change(1);
-        if (Press(EKeys::Enter))
-        {
-            GetWorld()->GetAuthGameMode<ARelayMode>()->BeginMatch(Rule, Bots, Target, Minutes, Hero);
-            bSetup = false;
-        }
-    }
-    else
-    {
-        if (Press(EKeys::H)) P->ChooseHero(1 - P->NextHero);
-        if (Press(EKeys::LeftBracket)) Sens = FMath::Max(.2f, Sens - .1f);
-        if (Press(EKeys::RightBracket)) Sens = FMath::Min(4.f, Sens + .1f);
-    }
+    if (Menu()!=bShowMouseCursor) MouseMode();
+    if (Menu()) { MenuInput(); return; }
+    if (Press(EKeys::H)) ThirdPerson=!ThirdPerson;
+    if (Press(EKeys::G)) P->ChooseHero((P->NextHero+1)%3);
+    if (Press(EKeys::LeftBracket)) Sens = FMath::Max(.2f,Sens-.1f);
+    if (Press(EKeys::RightBracket)) Sens = FMath::Min(4.f,Sens+.1f);
+    if (!P->Active()) return;
+    // Sample all four keys together. Opposing directions cancel in the same frame.
+    const float F = int(IsInputKeyDown(EKeys::W))-int(IsInputKeyDown(EKeys::S));
+    const float R = int(IsInputKeyDown(EKeys::D))-int(IsInputKeyDown(EKeys::A));
+    P->Forward(F);
+    P->Right(R);
+    if (P->Hopping && !IsInputKeyDown(EKeys::SpaceBar)) P->Release();
 }
+
 
 void ARelayPC::UpdateRotation(float DeltaTime)
 {
@@ -88,19 +190,31 @@ void URelayMovement::CalcVelocity(float Dt, float Friction, bool bFluid, float B
         Super::CalcVelocity(Dt, Friction, bFluid, Braking);
         return;
     }
-    // Accelerate along the requested direction. Turning in the air can add
-    // speed even if the previous horizontal momentum exceeded the run speed.
     FVector Horizontal(Velocity.X, Velocity.Y, 0);
+    const auto* Pilot = Cast<ARunner>(CharacterOwner);
+    const double RunSpeed = Pilot && Pilot->Kit == Blade ? 1495. : 1150.;
     const bool Air = IsFalling();
-    if (!Air)
+    const FVector Wish = Acceleration.GetSafeNormal2D();
+    // Bound acceleration per substep so a hitch does not turn a strafe into a teleport.
+    const int Steps = FMath::Clamp(FMath::CeilToInt(Dt*120),1,16);
+    const double H = double(Dt)/Steps;
+    for (int i=0; i<Steps; ++i)
     {
-        double V = Horizontal.Size();
-        if (V > 0) Horizontal *= FMath::Max(0., V - FMath::Max(V, 280.) * 7.5 * Dt) / V;
+        if (!Air)
+        {
+            const double Speed = Horizontal.Size();
+            if (Speed>0)
+            {
+                const double Brake = Wish.IsNearlyZero() ? 14600. : FMath::Max(420.,Speed)*9.;
+                Horizontal *= FMath::Max(0.,Speed-Brake*H)/Speed;
+            }
+        }
+        // Only cap the projection on the input direction. A/D + a matching yaw
+        // change can add momentum without repeatedly boosting straight jumps.
+        const double Limit = Air ? FMath::Min(635., RunSpeed*.49) : RunSpeed;
+        const double Gain = FMath::Clamp(Limit-(Horizontal|Wish),0.,(Air? 4850. : 24300.)*H);
+        Horizontal = (Horizontal+Wish*Gain).GetClampedToMaxSize(Air ? 2180. : FMath::Max(RunSpeed,Horizontal.Size()));
     }
-    FVector Wish = Acceleration.GetSafeNormal2D();
-    const double Cap = Air ? 395. : 1080.;
-    const double Delta = FMath::Clamp(Cap - (Horizontal | Wish), 0., (Air ? 3650. : 13300.) * Dt);
-    Horizontal = (Horizontal + Wish * Delta).GetClampedToMaxSize(1840);
     Velocity.X = Horizontal.X;
     Velocity.Y = Horizontal.Y;
 }
@@ -121,7 +235,7 @@ ARunner::ARunner(const FObjectInitializer& Init) :
     auto* M = GetCharacterMovement();
     M->GravityScale = 1.95f;
     M->JumpZVelocity = 865;
-    M->MaxWalkSpeed = 1840;
+    M->MaxWalkSpeed = 2180;
     M->MaxAcceleration = 13300;
     M->AirControl = 1.f;
     M->FallingLateralFriction = 0;
@@ -145,6 +259,10 @@ void ARunner::GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& OutLifetimeP
 {
     Super::GetLifetimeReplicatedProps(OutLifetimeProps);
     DOREPLIFETIME(ARunner, ID);
+    DOREPLIFETIME(ARunner, Original);
+    DOREPLIFETIME(ARunner, Replica);
+    DOREPLIFETIME(ARunner, SparkUntil);
+    DOREPLIFETIME(ARunner, PowerMode);
     DOREPLIFETIME(ARunner, Alias);
     DOREPLIFETIME(ARunner, Side);
     DOREPLIFETIME(ARunner, Hero);
@@ -181,14 +299,27 @@ void ARunner::CalcCamera(float Dt, FMinimalViewInfo& Out)
         Out.Rotation = (FVector(80, HP <= 0 ? 0 : -575, 620) - Out.Location).Rotation();
         Out.FOV = 83;
     }
-    else Out.FOV += FMath::Max(0.f, float(GetVelocity().Size2D()) - 1060.f)*.006f;
+    else
+    {
+        if (PC && PC->ThirdPerson)
+        {
+            FHitResult HitResult;
+            const auto Begin = Out.Location;
+            const auto End = Begin + Out.Rotation.RotateVector(FVector(-290,55,47));
+            FCollisionQueryParams Params(SCENE_QUERY_STAT(RelayView),false,this);
+            Out.Location = GetWorld()->SweepSingleByChannel(HitResult,Begin,End,FQuat::Identity,ECC_Camera,
+                FCollisionShape::MakeSphere(14),Params) ? HitResult.Location : End;
+            Out.Rotation = (Begin + Out.Rotation.Vector()*2100 - Out.Location).Rotation();
+            SetPerspective(FVector::DistSquared(Begin,Out.Location)>95*95);
+        }
+        else SetPerspective(false);
+        Out.FOV += FMath::Max(0.f, float(GetVelocity().Size2D()) - 1150.f)*.004f;
+    }
 }
 
 void ARunner::SetupPlayerInputComponent(UInputComponent* Input)
 {
     Super::SetupPlayerInputComponent(Input);
-    Input->BindAxis("Run", this, &ARunner::Forward);
-    Input->BindAxis("Strafe", this, &ARunner::Right);
     Input->BindAxis("Turn", this, &ARunner::Turn);
     Input->BindAxis("Look", this, &ARunner::Look);
     Input->BindKey(EKeys::SpaceBar, IE_Pressed, this, &ARunner::Hop);
@@ -201,6 +332,8 @@ void ARunner::SetupPlayerInputComponent(UInputComponent* Input)
     Input->BindKey(EKeys::MouseScrollUp, IE_Pressed, this, &ARunner::Cycle);
     Input->BindKey(EKeys::MouseScrollDown, IE_Pressed, this, &ARunner::Reverse);
     Input->BindKey(EKeys::E, IE_Pressed, this, &ARunner::Skill);
+    Input->BindKey(EKeys::Four, IE_Pressed, this, &ARunner::Fourth);
+    Input->BindKey(EKeys::R, IE_Pressed, this, &ARunner::OtherPower);
     Input->BindKey(EKeys::Q, IE_Pressed, this, &ARunner::Ultimate);
 }
 
@@ -215,15 +348,34 @@ void ARunner::Forward(float V) { if (Active()) AddMovementInput(GetActorForwardV
 void ARunner::Right(float V) { if (Active()) AddMovementInput(GetActorRightVector(), V); }
 void ARunner::Turn(float V) { if (auto* C = Cast<ARelayPC>(GetController())) AddControllerYawInput(V * C->Sens); }
 void ARunner::Look(float V) { if (auto* C = Cast<ARelayPC>(GetController())) AddControllerPitchInput(V * C->Sens); }
-void ARunner::Hop() { Hopping = true; }
+void ARunner::Hop() { Hopping = Active(); }
 void ARunner::Release() { Hopping = false; StopJumping(); }
 void ARunner::FireDown() { if (Active()) Trigger(true); }
 void ARunner::FireUp() { Trigger(false); }
-void ARunner::First() { Select(Pulse); }
-void ARunner::Second() { Select(Fan); }
-void ARunner::Third() { Select(Orb); }
-void ARunner::Cycle() { if (Kit == Pulse && Shards) Second(); else if (Kit != Orb && Orbs) Third(); else First(); }
-void ARunner::Reverse() { if (Kit == Pulse && Orbs) Third(); else if (Kit != Fan && Shards) Second(); else First(); }
+void ARunner::First() { if (Active()) Select(Pulse); }
+void ARunner::Second() { if (Active()) Select(Fan); }
+void ARunner::Third() { if (Active()) Select(Orb); }
+void ARunner::Fourth() { if (Active()) Select(Blade); }
+void ARunner::Cycle()
+{
+    if (Kit==Blade) First();
+    else if (Kit==Pulse && Shards) Second();
+    else if (Kit!=Orb && Orbs) Third();
+    else Fourth();
+}
+void ARunner::Reverse()
+{
+    if (Kit==Pulse) Fourth();
+    else if (Kit==Blade && Orbs) Third();
+    else if (Kit!=Fan && Shards) Second();
+    else First();
+}
+void ARunner::OtherPower() { if (Active()) Alternative(); }
+void ARunner::ResetControls_Implementation()
+{
+    Release();
+    if (auto* C = Cast<ARelayPC>(Controller)) C->FlushPressedKeys();
+}
 void ARunner::Skill() { if (Active()) Ability(false); }
 void ARunner::Ultimate() { if (Active()) Ability(true); }
 void ARunner::Trigger_Implementation(bool Down)
@@ -234,33 +386,156 @@ void ARunner::Trigger_Implementation(bool Down)
 void ARunner::Select_Implementation(int32 Choice)
 {
     if (!Active()) return;
-    if (Choice == Pulse || (Choice == Fan && Shards > 0) || (Choice == Orb && Orbs > 0)) Kit = Choice;
+    if (Choice == Pulse || Choice == Blade || (Choice == Fan && Shards > 0) || (Choice == Orb && Orbs > 0)) Kit = Choice;
 }
 
 void ARunner::ChooseHero_Implementation(int32 Choice)
 {
-    if (Choice != 0 && Choice != 1) return;
+    if (Choice < 0 || Choice > 2) return;
     NextHero = Choice;
     auto* S = GetWorld()->GetGameState<ARelayState>();
     if (S && (S->Phase == Lobby || S->Phase == Ready)) Hero = Choice;
     NotifyPilot(3, Choice);
 }
 
+void ARunner::ClearPower()
+{
+    if (PowerMode==2 && Hero!=2)
+    {
+        Hero=2;
+        Kit=SavedKit;
+        Shards=SavedShards;
+        Orbs=SavedOrbs;
+        SkillAt=AnchorUntil=0;
+    }
+    UltEnd=0;
+    PowerMode=0;
+}
+
+void ARunner::RemoveCopy()
+{
+    if (!Replica) return;
+    auto* AI=GetController();
+    Destroy();
+    if (IsValid(AI)) AI->Destroy();
+}
+
+void ARunner::Alternative_Implementation()
+{
+    auto* S=GetWorld()->GetGameState<ARelayState>();
+    if (!Active() || Replica || Charge<100 || PowerMode) return;
+    const float Clock=S->Now();
+    const auto Here=GetActorLocation();
+    if (Hero==2)
+    {
+        const auto Eye=Here+FVector(0,0,66);
+        const auto Aim=GetControlRotation().Vector();
+        double Best=.983;
+        ARunner* Mark=nullptr;
+        for (auto* P : S->Roster())
+        {
+            if (!Foe(P) || P->Hero==2) continue;
+            const auto Gap=P->GetActorLocation()-Eye;
+            const double Dot=Gap.GetSafeNormal()|Aim;
+            if (Dot<=Best) continue;
+            FCollisionQueryParams Sight(SCENE_QUERY_STAT(RelayCopy),false,this);
+            Sight.AddIgnoredActor(P);
+            if (GetWorld()->LineTraceTestByChannel(Eye,P->GetActorLocation(),ECC_Visibility,Sight)) continue;
+            Mark=P;
+            Best=Dot;
+        }
+        if (!Mark) { NotifyPilot(4,0); return; }
+        SavedKit=Kit;
+        SavedShards=Shards;
+        SavedOrbs=Orbs;
+        Hero=Mark->Hero;
+        Kit=Mark->Kit;
+        Shards=Mark->Shards;
+        Orbs=Mark->Orbs;
+        SkillAt=AnchorUntil=0;
+        PowerMode=2;
+        UltEnd=Clock+7;
+    }
+    else if (Hero==0)
+    {
+        // Lift nearby enemies and clear the landing area.
+        for (auto* P : S->Roster(true))
+        {
+            if (!Foe(P) || P->ProtectedUntil>Clock) continue;
+            auto Gap=P->GetActorLocation()-Here;
+            if (Gap.Size()>1000) continue;
+            FCollisionQueryParams Sight(SCENE_QUERY_STAT(RelayGust),false,this);
+            Sight.AddIgnoredActor(P);
+            if (GetWorld()->LineTraceTestByChannel(Here,P->GetActorLocation(),ECC_Visibility,Sight)) continue;
+            P->LaunchCharacter(Gap.GetSafeNormal2D()*1750+FVector(0,0,920),true,true);
+            P->Hit(45,this);
+        }
+        LaunchCharacter(FVector(0,0,1320),false,true);
+    }
+    else
+    {
+        if (AnchorUntil>Clock) TeleportTo(Anchor,GetActorRotation());
+        AnchorUntil=SkillAt=0;
+        Armor=100;
+    }
+    Charge=0;
+    Effect(GetActorLocation(),GetActorLocation(),6);
+}
+
 void ARunner::Ability_Implementation(bool Ult)
 {
-    if (!Active()) return;
+    if (!Active() || Replica) return;
     const float Clock = GetWorld()->GetGameState<ARelayState>()->Now();
     if (Ult)
     {
         if (Charge < 100 || Clock < UltEnd) return;
-        Charge = 0;
-        UltEnd = Clock + (Hero == 0 ? 6 : 5);
-        SkillAt = 0;
-        Effect(GetActorLocation(), GetActorLocation(), 6);
+        if (Hero==2)
+        {
+            FActorSpawnParameters Params;
+            Params.SpawnCollisionHandlingOverride=ESpawnActorCollisionHandlingMethod::AdjustIfPossibleButDontSpawnIfColliding;
+            auto* P=GetWorld()->SpawnActor<ARunner>(GetActorLocation(),GetActorRotation(),Params);
+            if (!P) return;
+            P->Original=this;
+            P->Replica=P->Bot=true;
+            P->Side=Side;
+            P->Hero=P->NextHero=Hero;
+            P->Alias=Alias+TEXT(" / II");
+            P->Kit=Kit;
+            P->Shards=Shards;
+            P->Orbs=Orbs;
+            P->UltEnd=Clock+16;
+            P->SpawnDefaultController();
+            if (!P->GetController()) { P->RemoveCopy(); return; }
+            P->LaunchCharacter(GetActorRightVector()*950+FVector(0,0,420),true,true);
+        }
+        Charge=0;
+        PowerMode=1;
+        UltEnd=Clock+(Hero==2 ? 16 : Hero==0 ? 6 : 5);
+        SkillAt=0;
+        Effect(GetActorLocation(),GetActorLocation(),6);
         return;
     }
     if (Clock < SkillAt) return;
-    if (Hero == 0)
+    if (Hero==2)
+    {
+        // Twin can trade places with a living double, otherwise sidestep.
+        ARunner* Copy=nullptr;
+        for (auto* P : GetWorld()->GetGameState<ARelayState>()->Roster(true))
+            if (P->Original==this) Copy=P;
+        if (Copy)
+        {
+            const auto Old=GetActorLocation();
+            if (!TeleportTo(Copy->GetActorLocation(),GetActorRotation())) return;
+            Copy->TeleportTo(Old,Copy->GetActorRotation());
+        }
+        else
+        {
+            const int Sign=(GetLastMovementInputVector()|GetActorRightVector())<0 ? -1 : 1;
+            LaunchCharacter(GetActorRightVector()*Sign*1650+FVector(0,0,220),true,true);
+        }
+        SkillAt=Clock+4;
+    }
+    else if (Hero == 0)
     {
         auto D = GetLastMovementInputVector().GetSafeNormal2D();
         if (D.IsNearlyZero()) D = GetActorForwardVector();
@@ -293,13 +568,22 @@ void ARunner::Tick(float Dt)
         const auto Wanted = HP > 0 ? ECollisionEnabled::QueryAndPhysics : ECollisionEnabled::NoCollision;
         if (GetCapsuleComponent()->GetCollisionEnabled() != Wanted) GetCapsuleComponent()->SetCollisionEnabled(Wanted);
     }
+    if (HasAuthority())
+    {
+        if (Replica && (!IsValid(Original) || !Original->HP || S->Now() >= UltEnd || S->Phase!=Live))
+        {
+            RemoveCopy();
+            return;
+        }
+        if (PowerMode && S->Now()>=UltEnd) ClearPower();
+    }
     if (!Active()) return;
     if (Hopping && IsLocallyControlled() && GetCharacterMovement()->IsMovingOnGround()) Jump();
     if (!HasAuthority()) return;
     if (AnchorUntil > 0 && S->Now() >= AnchorUntil) { AnchorUntil = 0; SkillAt = S->Now() + 3; }
     if (Bot && S->bTest) return;
     if (Bot) Think(Dt);
-    Pickup();
+    if (!Replica) Pickup();
     if (Firing && S->Now() >= FireAt) Shoot();
     if (GetActorLocation().Z < -400) { HP = 0; S->Frag(this, this); }
 }

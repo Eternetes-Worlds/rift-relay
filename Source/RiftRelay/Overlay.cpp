@@ -1,4 +1,7 @@
 #include "Relay.h"
+#include "Engine/Texture2D.h"
+#include "Engine/GameViewportClient.h"
+#include "ImageUtils.h"
 #include "Engine/Canvas.h"
 #include "Engine/Engine.h"
 #include "Engine/World.h"
@@ -42,42 +45,68 @@ void ARelayHUD::Label(FString Text, float X, float Y, float H, FLinearColor Colo
 
 void ARelayHUD::MenuPanel(ARelayPC* PC)
 {
-    float X = 60, Y = (HUI-664)*.5f;
-    Box(0,0,WUI,HUI,Fade(Night,.17f));
-    Box(X,Y,474,664,Fade(Night,.966f));
-    Box(X,Y,105,6,Sun);
-    Box(X+105,Y,369,6,Side(0));
-    Label(TEXT("RIFT"),X+28,Y+21,56,White);
-    Label(TEXT("RELAY"),X+167,Y+21,56,Sun);
-    Label(TEXT("VERSUS    /    ГЕЛИОДРОМ"),X+31,Y+87,19,Mint);
-    Label(PC->GetNetMode()==NM_ListenServer ? TEXT("LAN") : TEXT("LOCAL"),X+444,Y+87,18,Muted,1);
-    const FString Captions[] = { TEXT("РЕЖИМ"), TEXT("ГЕРОЙ"), TEXT("БОТЫ"), Survival(PC->Rule) ? TEXT("ПОБЕД ДО КОНЦА") : TEXT("ЛИМИТ ФРАГОВ"), TEXT("ВРЕМЯ"), TEXT("МЫШЬ") };
-    const FString Values[] = { RuleName(PC->Rule), Hero(PC->Hero), Number(PC->Bots), Number(PC->Target),
-        Number(PC->Minutes) + TEXT(" мин"), FString::Printf(TEXT("%.1f"),PC->Sens) };
-    for (int i=0; i<6; ++i)
+    const float X=48, Y=HUI*.5f-372, R=WUI-48;
+    const auto Steel=Ink(0x152125), Carbon=Ink(0x090f11), Ice=Ink(0x52f6eb), Pale=Ink(0xb0c3c6);
+    Box(0,0,WUI,HUI,Fade(Carbon,.29f));
+    Box(X-2,Y-2,484,748,Fade(Ice,.38f));
+    Box(X,Y,480,744,Fade(Carbon,.98f));
+    if (!Logo) Logo=FImageUtils::ImportFileAsTexture2D(FPaths::ProjectContentDir()/TEXT("UI/RiftRelay.png"));
+    if (Logo)
+        DrawTexture(Logo,X*ScaleUI,Y*ScaleUI,480*ScaleUI,150*ScaleUI,0,.222f,1,.556f);
+    else Label(TEXT("RIFT  /  RELAY"),X+26,Y+32,54,White);
+    Box(X,Y+148,480,1,Fade(Ice,.45f));
+    Label(TEXT("V E R S U S    /    02"),X+16,Y+153,16,Ice);
+    Label(PC->GetNetMode()==NM_Standalone ? TEXT("ЛОКАЛЬНЫЙ МАТЧ") : PC->HasAuthority()?TEXT("LAN    /    СЕРВЕР"):TEXT("LAN    /    ИГРОК"),X+463,Y+153,15,Pale,1);
+    const bool Full=GetWorld()->GetGameViewport() && GetWorld()->GetGameViewport()->IsFullScreenViewport();
+    const FString Captions[]={TEXT("Режим"),TEXT("Арена"),TEXT("Герой"),TEXT("Боты"),Survival(PC->Rule)?TEXT("Побед до конца"):TEXT("Фраги до победы"),
+        TEXT("Время"),TEXT("Чувствительность"),TEXT("Экран")};
+    const FString Values[]={RuleName(PC->Rule),ArenaName(PC->Arena),Hero(PC->Hero), PC->HasAuthority()?Number(PC->Bots):TEXT("Сервер"),
+        Number(PC->Target),Number(PC->Minutes)+TEXT(" мин"),FString::Printf(TEXT("%.1f"),PC->Sens),Full?TEXT("Весь экран"):TEXT("В окне")};
+    for (int i=0; i<8; ++i)
     {
-        bool Hot = PC->Row == i;
-        float Top = Y+130+i*48;
-        Box(X+24,Top,426,44,Hot ? Sun : Deep);
-        Label(Captions[i],X+37,Top+13,16,Hot ? Night : Muted);
-        Label(Values[i],X+421,Top+9,21,Hot ? Night : White,1);
-        if (Hot) Label(TEXT(">"),X+440,Top+10,20,Night,1);
+        const float Top=Y+180+i*46;
+        const bool Locked=!PC->HasAuthority() && i!=2 && i<6;
+        const bool Hot=PC->Row==i && !Locked;
+        Box(X,Top,480,43,Hot?Ink(0x154a4b):Steel);
+        if (Hot) Box(X,Top,4,43,Ice);
+        Label(Captions[i],X+16,Top+10,19,Hot?White:Pale);
+        Label(Values[i],X+326,Top+10,19,Locked?Muted:White,.5f);
+        if (!Locked)
+        {
+            Label(TEXT("<"),X+199,Top+7,23,Hot?Ice:Pale,.5f);
+            Label(TEXT(">"),X+455,Top+7,23,Hot?Ice:Pale,.5f);
+        }
     }
-    Label(PC->Hero == 0 ? TEXT("E   Рывок по направлению движения") : TEXT("E   Метка на 5 с, повторно — возврат"),X+29,Y+439,19,White);
-    Label(PC->Hero == 0 ? TEXT("Q   Серия рывков в течение 6 с") : TEXT("Q   Двойной импульс на 5 с"),X+29,Y+466,19,White);
-    Label(TEXT("W / S    Выбор       A / D    Изменить"),X+29,Y+521,18,Muted);
-    Box(X+24,Y+561,426,57,Sun);
-    Label(TEXT("ENTER      НАЧАТЬ МАТЧ"),X+237,Y+575,24,Night,.5f);
-    Label(TEXT("01   /   ПРОТОТИП"),X+28,Y+632,14,Muted);
-    Label(TEXT("ALT + F4    ВЫХОД"),X+445,Y+632,14,Muted,1);
-    float R = WUI-46;
-    if (WUI > 1000)
+    Box(X,Y+566,480,56,PC->Hover==8?White:Ice);
+    Label(PC->HasAuthority() ? (PC->bSetup ? TEXT("НАЧАТЬ ЗАНОВО") : TEXT("НАЧАТЬ МАТЧ")) : TEXT("ВЫБРАТЬ ГЕРОЯ"),X+20,Y+580,24,Carbon);
+    Label(TEXT("ENTER   >>"),X+460,Y+584,18,Carbon,1);
+    Box(X,Y+634,234,50,PC->Hover==9 && PC->bSetup?Ink(0x254746):Steel);
+    Label(PC->bSetup?TEXT("ПРОДОЛЖИТЬ"):TEXT("W S    /    A D"),X+117,Y+648,19,PC->bSetup?Ice:Pale,.5f);
+    Box(X+243,Y+634,237,50,PC->Hover==10?Ink(0x873727):Steel);
+    Label(PC->ConfirmExit?TEXT("ТОЧНО ВЫЙТИ?"):TEXT("ВЫЙТИ ИЗ ИГРЫ"),X+361,Y+648,19,White,.5f);
+    Label(TEXT("F1   Меню     H   Камера     G   Герой     4   Нож"),X+240,Y+702,17,Pale,.5f);
+
+    const TCHAR* Routes[]={TEXT("Площадки и боковые трамплины"),TEXT("Виадуки над нижними проходами"),
+        TEXT("Колоннады и высокие балконы"),TEXT("Узкие мосты над пропастью"),TEXT("Два форта и обходные пандусы")};
+    const TCHAR* Skill[]={TEXT("Рывок по направлению движения"),TEXT("Метка и возврат в течение 5 с"),TEXT("Шаг вбок или обмен с двойником")};
+    const TCHAR* First[]={TEXT("Быстрые рывки на 6 с"),TEXT("Двойной импульс на 5 с"),TEXT("Двойник под управлением ИИ на 16 с")};
+    const TCHAR* Second[]={TEXT("Ударная волна и взлёт"),TEXT("Полная броня и возврат к метке"),TEXT("Скопировать Kite или Echo на 7 с")};
+    const float L=R-416, T=Y+388;
+    Box(L,T,416,356,Fade(Carbon,.94f));
+    Box(L,T,416,3,Ice);
+    Label(FString::Printf(TEXT("0%d    /    %s"),PC->Arena+1,*FString(ArenaName(PC->Arena)).ToUpper()),L+22,T+18,26,White);
+    Label(Routes[PC->Arena],L+22,T+56,18,Pale);
+    Label(TEXT("Ядро в центре     +25% заряда    /    20 с"),L+22,T+87,18,Ink(0xe4adff));
+    Box(L+22,T+125,372,1,Fade(Pale,.25f));
+    Label(Hero(PC->Hero),L+22,T+141,28,Ice);
+    Label(TEXT("ОДИН ЗАРЯД   /   ДВЕ УЛЬТЫ"),R-21,T+151,14,Pale,1);
+    const TCHAR* Names[]={TEXT("E"),TEXT("Q"),TEXT("R")};
+    const TCHAR* Tips[]={Skill[PC->Hero],First[PC->Hero],Second[PC->Hero]};
+    for (int i=0;i<3;++i)
     {
-        Box(R-300,Y+562,300,102,Fade(Night,.89f));
-        Box(R-300,Y+562,5,102,Sun);
-        Label(TEXT("01    ГЕЛИОДРОМ"),R-276,Y+576,25,White);
-        Label(TEXT("Центр   /   Nova"),R-276,Y+610,17,Sun);
-        Label(TEXT("Галереи   /   Броня"),R-276,Y+634,17,Side(0));
+        Box(L+22,T+192+48*i,34,34,Steel);
+        Label(Names[i],L+39,T+196+48*i,21,i?Ice:White,.5f);
+        Label(Tips[i],L+70,T+198+48*i,18,White);
     }
 }
 
@@ -127,18 +156,18 @@ void ARelayHUD::Overlay(ARelayState* S, ARunner* P)
         auto C = Fade(Side(1),.6f - 1.8f*(Time-P->HurtAt));
         Box(0,0,W,9,C); Box(0,H-9,W,9,C); Box(0,0,9,H,C); Box(W-9,0,9,H,C);
     }
-    auto Players = S->Roster();
+    auto Players = S->Roster(true);
     int Best = 0, Alive = 0;
     for (auto* Other : Players)
     {
         if (Other != P) Best = FMath::Max(Best, Last ? Other->Wins : Other->Kills);
-        if (Other->HP > 0) Alive++;
+        if (Other->HP > 0 && !Other->Replica) Alive++;
         if (Other == P || Other->HP <= 0 || P->HP<=0 || S->Phase != Live) continue;
-        if (!PlayerOwner->LineOfSightTo(Other)) continue;
         FVector2D XY;
         if (PlayerOwner->ProjectWorldLocationToScreen(Other->GetActorLocation()+FVector(0,0,115),XY,true))
         {
-            auto C = Team ? Side(Other->Side) : Side(1);
+            if (XY.X < 0 || XY.Y < 0 || XY.X>Canvas->SizeX || XY.Y>Canvas->SizeY || !PlayerOwner->LineOfSightTo(Other)) continue;
+            auto C = Other->Original==P ? Mint : Team ? Side(Other->Side) : Side(1);
             Box(XY.X/ScaleUI-12,XY.Y/ScaleUI-3,24,5,Night);
             Box(XY.X/ScaleUI-11,XY.Y/ScaleUI-2,22,3,C);
         }
@@ -169,17 +198,55 @@ void ARelayHUD::Overlay(ARelayState* S, ARunner* P)
     }
     if (S->Phase == Live && P->HP>0)
     {
+        float CX=X, CY=Y;
+        if (P->BodyShown)
+        {
+            FHitResult Contact;
+            auto Begin=P->GetActorLocation()+FVector(0,0,66);
+            auto End=Begin+P->GetControlRotation().Vector()*(P->Kit==Blade?190.:11000.);
+            FCollisionQueryParams Sight(SCENE_QUERY_STAT(RelayReticle),false,P);
+            if (GetWorld()->LineTraceSingleByChannel(Contact,Begin,End,ECC_Visibility,Sight)) End=Contact.ImpactPoint;
+            FVector2D Projected;
+            if (PlayerOwner->ProjectWorldLocationToScreen(End,Projected,true))
+            {
+                CX=Projected.X/ScaleUI;
+                CY=Projected.Y/ScaleUI;
+            }
+        }
+        const float Gap=7+P->Kick*(P->ShotKit==0 ? 3 : 8);
+        const bool Frag=Time-P->FragsAt<.55f;
         for(int i : {-1,1})
         {
-            Box(X+10*i-5,Y-2,10,4,Night); Box(X-2,Y+10*i-5,4,10,Night);
-            Box(X+10*i-4,Y-1,8,2,White); Box(X-1,Y+10*i-4,2,8,White);
-            if (Time-P->MarkAt < .18)
-                for(int j : {-1,1}) DrawLine((X+9*i)*ScaleUI,(Y+9*j)*ScaleUI,(X+17*i)*ScaleUI,(Y+17*j)*ScaleUI,Sun,3*ScaleUI);
+            Box(CX+Gap*i-4,CY-2,8,4,Night); Box(CX-2,CY+Gap*i-4,4,8,Night);
+            Box(CX+Gap*i-3,CY-1,6,2,White); Box(CX-1,CY+Gap*i-3,2,6,White);
+            if (Time-P->MarkAt < .24)
+                for(int j : {-1,1}) DrawLine((CX+9*i)*ScaleUI,(CY+9*j)*ScaleUI,(CX+19*i)*ScaleUI,(CY+19*j)*ScaleUI,Frag?Side(1):Mint,3*ScaleUI);
         }
-        Box(X-1.5,Y-1.5,3,3,Sun);
+        Box(CX-1.5,CY-1.5,3,3,Sun);
+        if (Time-P->MarkAt<.55f)
+        {
+            float Top=CY-62-23*(Time-P->MarkAt);
+            Box(CX-103,Top,206,31,Fade(Night,.84f));
+            Label((Frag?FString(TEXT("ФРАГ   ")):FString())+P->Victim+TEXT("   -")+Number(P->Dealt),CX,Top+3,20,Frag?Sun:Mint,.5f);
+        }
+        if (Time-P->HurtAt<.64f)
+        {
+            Box(X-90,Y+121,180,31,Fade(Night,.9f));
+            Label(FString(P->SelfHit?TEXT("САМОУРОН   -"):TEXT("УРОН   -"))+Number(P->Received),X,Y+124,20,Side(1),.5f);
+            if (!P->SelfHit)
+            {
+                float A=FMath::DegreesToRadians(float(P->Bearing-P->GetControlRotation().Yaw));
+                for (int j=-5; j<5; ++j)
+                {
+                    float T=A+.043f*j;
+                    DrawLine((X+97*FMath::Sin(T))*ScaleUI,(Y-97*FMath::Cos(T))*ScaleUI,
+                        (X+97*FMath::Sin(T+.045f))*ScaleUI,(Y-97*FMath::Cos(T+.045f))*ScaleUI,Side(1),6*ScaleUI);
+                }
+            }
+        }
         if (P->MessageUntil>Time)
         {
-            Box(X-100,Y+68,200,30,Fade(Night,.83f));
+            Box(X-165,Y+68,330,30,Fade(Night,.83f));
             Label(P->Message,X,Y+71,19,Mint,.5f);
         }
     }
@@ -192,26 +259,32 @@ void ARelayHUD::Overlay(ARelayState* S, ARunner* P)
     Box(196,H-48,80,7,Deep); Box(196,H-48,.80*P->Armor,7,Side(0));
     Box(W-277,H-117,247,87,Fade(Night,.94f));
     Label(KitName(P->Kit),W-262,H-107,32,White);
-    Label(P->Kit==Pulse?TEXT("--"):Number(P->Kit==Orb?P->Orbs:P->Shards),W-47,H-107,32,Sun,1);
-    const TCHAR* Keys[] = {TEXT("1   PL"),TEXT("2   PR"),TEXT("3   NV")};
-    for (int i=0;i<3;i++)
+    Label(P->Kit==Pulse || P->Kit==Blade?TEXT("--"):Number(P->Kit==Orb?P->Orbs:P->Shards),W-47,H-107,32,Sun,1);
+    const TCHAR* Keys[] = {TEXT("1   PL"),TEXT("2   PR"),TEXT("3  NV"),TEXT("4  ED")};
+    for (int i=0;i<4;i++)
     {
-        bool Owned = i == Pulse || (i==Fan ? P->Shards>0 : P->Orbs>0);
-        Box(W-262+i*75,H-65,69,26,P->Kit==i?Sun:Deep);
-        Label(Keys[i],W-228+i*75,H-62,16,P->Kit==i?Night:Owned?White:Muted,.5f);
+        bool Owned = i==Blade || i == Pulse || (i==Fan ? P->Shards>0 : P->Orbs>0);
+        Box(W-262+i*55,H-65,51,26,P->Kit==i?Sun:Deep);
+        Label(Keys[i],W-237+i*55,H-62,14,P->Kit==i?Night:Owned?White:Muted,.5f);
     }
     bool ReadyUlt = P->Charge >= 100 || P->UltEnd > Now;
     Box(X-137,H-94,132,64,Fade(Night,.94f));
     Box(X+5,H-94,132,64,ReadyUlt?Sun:Fade(Night,.94f));
-    FString Action = P->Hero==0 ? TEXT("РЫВОК") : P->AnchorUntil>Now ? TEXT("ВОЗВРАТ") : TEXT("МЕТКА");
+    FString Action = P->Hero==0 ? TEXT("РЫВОК") : P->Hero==2 ? TEXT("СДВИГ") : P->AnchorUntil>Now ? TEXT("ВОЗВРАТ") : TEXT("МЕТКА");
     Label(TEXT("E   /   ")+Action,X-71,H-86,15,Muted,.5f);
     Label(P->SkillAt<=Now ? TEXT("ГОТОВО") : FString::Printf(TEXT("%.1f"),P->SkillAt-Now),X-71,H-65,21,Mint,.5f);
-    Label(TEXT("Q   /   УЛЬТА"),X+71,H-86,15,ReadyUlt?Night:Muted,.5f);
+    Label(TEXT("Q  /  R   УЛЬТА"),X+71,H-86,15,ReadyUlt?Night:Muted,.5f);
     Label(P->UltEnd>Now ? FString::Printf(TEXT("%.1f"),P->UltEnd-Now) : Number(P->Charge)+TEXT("%"),X+71,H-65,21,ReadyUlt?Night:White,.5f);
     Box(X+5,H-34,1.32*P->Charge,4,Sun);
+    if (P->Charge>=100 && P->UltEnd<=Now)
+    {
+        Box(X-175,H-132,350,32,Fade(Night,.89f));
+        Label(P->Hero==0 ? TEXT("Q  Рывки       R  Волна") : P->Hero==1 ? TEXT("Q  Двойной импульс       R  Броня") :
+            TEXT("Q  Двойник       R  Копия цели"),X,H-127,18,Mint,.5f);
+    }
     Box(30,27,178,55,Fade(Night,.83f));
     Label(FString::Printf(TEXT("%.1f м/с"),P->GetVelocity().Size2D()/100.),43,32,20,Mint);
-    Label(PlayerOwner->HasAuthority()?TEXT("F1   МЕНЮ     TAB   СЧЁТ"):TEXT("H   ГЕРОЙ     TAB   СЧЁТ"),43,58,14,White);
+    Label(TEXT("F1   МЕНЮ     TAB   СЧЁТ"),43,58,14,White);
 }
 
 void ARelayHUD::DrawHUD()
@@ -226,7 +299,7 @@ void ARelayHUD::DrawHUD()
     HUI = Canvas->SizeY / ScaleUI;
     auto* P = Cast<ARunner>(PC->GetPawn());
     if (PC->Menu()) MenuPanel(PC);
-    else if (S->Phase == Lobby || !P) Label(TEXT("ОЖИДАНИЕ ХОСТА   /   H   ГЕРОЙ"),WUI*.5,HUI*.5,26,White,.5f);
+    else if (S->Phase == Lobby || !P) Label(TEXT("ОЖИДАНИЕ ХОСТА   /   G   ГЕРОЙ"),WUI*.5,HUI*.5,26,White,.5f);
     else Overlay(S,P);
 #if !UE_BUILD_SHIPPING
     static const bool Preview = FParse::Param(FCommandLine::Get(),TEXT("RRPreview"));
@@ -234,6 +307,12 @@ void ARelayHUD::DrawHUD()
     {
         static int Frame = 0;
         const double Time = GetWorld()->GetTimeSeconds();
+        if (Frame==0)
+        {
+            FParse::Value(FCommandLine::Get(),TEXT("RRPreviewArena="),PC->Arena);
+            PC->Arena=FMath::Clamp(PC->Arena,0,4);
+            if (S->Phase==Lobby && PC->Arena!=S->Arena) { S->Arena=PC->Arena; S->Rebuild(); }
+        }
         if (Frame == 0 && Time > 3)
         {
             FScreenshotRequest::RequestScreenshot(FPaths::ProjectSavedDir()/TEXT("Menu.png"),true,false);
@@ -276,6 +355,52 @@ void ARelayHUD::DrawHUD()
         else if (Frame == 7 && Time > 9.9)
         {
             UE_LOG(LogTemp,Display,TEXT("RR CONTROL next_jump_z=%.1f"),P->GetActorLocation().Z);
+            PC->InputKey(FInputKeyEventArgs::CreateSimulated(EKeys::SpaceBar,IE_Released,0.f));
+            PC->InputKey(FInputKeyEventArgs::CreateSimulated(EKeys::H,IE_Pressed,1.f));
+            Frame++;
+        }
+        else if (Frame==8 && Time>10.55)
+        {
+            PC->InputKey(FInputKeyEventArgs::CreateSimulated(EKeys::F1,IE_Pressed,1.f));
+            Frame++;
+        }
+        else if (Frame==9 && Time>10.85)
+        {
+            FScreenshotRequest::RequestScreenshot(FPaths::ProjectSavedDir()/TEXT("Pause.png"),true,false);
+            Frame++;
+        }
+        else if (Frame==10 && Time>11.25)
+        {
+            UE_LOG(LogTemp,Display,TEXT("RR PREVIEW third=%d menu=%d cursor=%d"),int(PC->ThirdPerson),int(PC->Menu()),int(PC->bShowMouseCursor));
+            PC->Bots=0;
+            PC->Hero=2;
+            PC->InputKey(FInputKeyEventArgs::CreateSimulated(EKeys::Enter,IE_Pressed,1.f));
+            Frame++;
+        }
+        else if (Frame==11 && Time>14.7)
+        {
+            PC->InputKey(FInputKeyEventArgs::CreateSimulated(EKeys::W,IE_Pressed,1.f));
+            Frame++;
+        }
+        else if (Frame==12 && Time>15.5)
+        {
+            FScreenshotRequest::RequestScreenshot(FPaths::ProjectSavedDir()/TEXT("Third.png"),true,false);
+            PC->InputKey(FInputKeyEventArgs::CreateSimulated(EKeys::H,IE_Released,0.f));
+            Frame++;
+        }
+        else if (Frame==13 && Time>15.65)
+        {
+            PC->InputKey(FInputKeyEventArgs::CreateSimulated(EKeys::H,IE_Pressed,1.f));
+            PC->InputKey(FInputKeyEventArgs::CreateSimulated(EKeys::Four,IE_Pressed,1.f));
+            Frame++;
+        }
+        else if (Frame==14 && Time>16)
+        {
+            FScreenshotRequest::RequestScreenshot(FPaths::ProjectSavedDir()/TEXT("Edge.png"),true,false);
+            Frame++;
+        }
+        else if (Frame==15 && Time>16.3)
+        {
             FPlatformMisc::RequestExit(false);
         }
     }
