@@ -1,0 +1,15 @@
+{
+    "FileVersion": 3,
+    "EngineAssociation": "5.9",
+    "Category": "Games",
+    "Description": "Rift Relay - multiplayer movement arena",
+    "Modules": [
+        { "Name": "RiftRelay", "Type": "Runtime", "LoadingPhase": "Default" }
+    ],
+    "Plugins": [
+        { "Name": "UdpMessaging", "Enabled": false },
+        { "Name": "TcpMessaging", "Enabled": false },
+        { "Name": "LiveLink", "Enabled": false },
+        { "Name": "ModelContextProtocol", "Enabled": false }
+    ]
+}

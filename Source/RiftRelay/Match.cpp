@@ -1,0 +1,342 @@
+#include "Relay.h"
+#include "AIController.h"
+#include "EngineUtils.h"
+#include "InputKeyEventArgs.h"
+#include "Engine/World.h"
+#include "GameFramework/PlayerStart.h"
+#include "Components/CapsuleComponent.h"
+#include "Net/UnrealNetwork.h"
+
+using namespace Relay;
+
+ARelayMode::ARelayMode()
+{
+    GameStateClass = ARelayState::StaticClass();
+    PlayerControllerClass = ARelayPC::StaticClass();
+    DefaultPawnClass = ARunner::StaticClass();
+    HUDClass = ARelayHUD::StaticClass();
+}
+
+void ARelayMode::InitGameState()
+{
+    Super::InitGameState();
+    for (auto P : Starts())
+        GetWorld()->SpawnActor<APlayerStart>(P, (-P).GetSafeNormal2D().Rotation());
+}
+
+AActor* ARelayMode::ChoosePlayerStart_Implementation(AController* Player)
+{
+    int Index = NextID % Starts().Num();
+    for (TActorIterator<APlayerStart> It(GetWorld()); It; ++It)
+        if (Index-- == 0) return *It;
+    return Super::ChoosePlayerStart_Implementation(Player);
+}
+
+void ARelayMode::HandleStartingNewPlayer_Implementation(APlayerController* Player)
+{
+    Super::HandleStartingNewPlayer_Implementation(Player);
+    auto* P = Cast<ARunner>(Player->GetPawn());
+    auto* S = GetGameState<ARelayState>();
+    if (!P || !S) return;
+    P->ID = NextID++;
+    P->Alias = FString::Printf(TEXT("Pilot %02d"), P->ID + 1);
+    int Balance = 0;
+    for (auto* Other : S->Roster()) if (Other != P) Balance += Other->Side == 0 ? 1 : -1;
+    P->Side = Balance > 0;
+    S->Respawn(P);
+    if (Survival(S->Rule) && S->Phase == Live && S->bContested)
+    {
+        P->HP = 0;
+        P->GetCharacterMovement()->DisableMovement();
+        P->GetCapsuleComponent()->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+    }
+    UE_LOG(LogTemp, Display, TEXT("RR joined: %s (%d pilots)"), *P->Alias, S->Roster().Num());
+}
+
+void ARelayMode::Logout(AController* Exiting)
+{
+    if (auto* P = Cast<ARunner>(Exiting->GetPawn())) P->ID = -1;
+    Super::Logout(Exiting);
+}
+
+void ARelayMode::StartPlay()
+{
+    Super::StartPlay();
+    auto* S = GetGameState<ARelayState>();
+    S->bTest = FParse::Param(FCommandLine::Get(), TEXT("RRTest"));
+    S->bAuto = FParse::Param(FCommandLine::Get(), TEXT("RRPlay"));
+    if (S->bTest || S->bAuto || IsRunningDedicatedServer())
+    {
+        int32 R = 0, N = 5, L = 0, T = 5;
+        FParse::Value(FCommandLine::Get(), TEXT("RRMode="), R);
+        FParse::Value(FCommandLine::Get(), TEXT("RRBots="), N);
+        FParse::Value(FCommandLine::Get(), TEXT("RRTarget="), L);
+        FParse::Value(FCommandLine::Get(), TEXT("RRMinutes="), T);
+        BeginMatch(R, N, L > 0 ? L : Survival(R) ? 3 : 15, T, 0);
+    }
+}
+
+void ARelayMode::BeginMatch(int RuleId, int Bots, int Target, int Minutes, int Hero)
+{
+    auto* S = GetGameState<ARelayState>();
+    S->Rule = FMath::Clamp(RuleId, 0, 3);
+    S->Minutes = FMath::Clamp(Minutes, 1, 15);
+    S->Target = FMath::Clamp(Target, 1, 50);
+    S->Blue = S->Red = S->Round = 0;
+    TArray<ARunner*> Humans;
+    for (auto* P : S->Roster())
+    {
+        if (P->Bot)
+        {
+            AController* C = P->GetController();
+            P->ID = -1;
+            P->Destroy();
+            if (C) C->Destroy();
+        }
+        else Humans.Add(P);
+    }
+    NextID = 0;
+    for (auto* P : Humans)
+    {
+        P->ID = NextID++;
+        P->Side = P->ID % 2;
+        P->Kills = P->Falls = P->Wins = P->Charge = 0;
+        if (P->IsLocallyControlled()) P->NextHero = Hero;
+    }
+    const TCHAR* Names[] = { TEXT("Sable"), TEXT("Mica"), TEXT("Vela"), TEXT("Coda"), TEXT("Pico"), TEXT("Zola"), TEXT("Tephra"), TEXT("Brisk"), TEXT("Oriel") };
+    for (int i = 0; i < FMath::Clamp(Bots, 0, 9); ++i)
+    {
+        FActorSpawnParameters Params;
+        Params.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
+        auto* P = GetWorld()->SpawnActor<ARunner>(Starts()[NextID % Starts().Num()], FRotator::ZeroRotator, Params);
+        P->ID = NextID++;
+        P->Bot = true;
+        P->Alias = Names[i];
+        P->NextHero = (i / 2 + 1) % 2;
+        P->Side = P->ID % 2;
+        P->SpawnDefaultController();
+    }
+    S->NewRound();
+}
+
+ARelayState::ARelayState()
+{
+    PrimaryActorTick.bCanEverTick = true;
+    SetNetUpdateFrequency(20);
+}
+
+void ARelayState::GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& OutLifetimeProps) const
+{
+    Super::GetLifetimeReplicatedProps(OutLifetimeProps);
+    DOREPLIFETIME(ARelayState, Rule);
+    DOREPLIFETIME(ARelayState, Phase);
+    DOREPLIFETIME(ARelayState, Round);
+    DOREPLIFETIME(ARelayState, Target);
+    DOREPLIFETIME(ARelayState, Minutes);
+    DOREPLIFETIME(ARelayState, Blue);
+    DOREPLIFETIME(ARelayState, Red);
+    DOREPLIFETIME(ARelayState, Until);
+    DOREPLIFETIME(ARelayState, Banner);
+    DOREPLIFETIME(ARelayState, Feed);
+    DOREPLIFETIME(ARelayState, FeedUntil);
+    DOREPLIFETIME(ARelayState, BackAt);
+}
+
+TArray<ARunner*> ARelayState::Roster() const
+{
+    TArray<ARunner*> Pilots;
+    for (TActorIterator<ARunner> It(GetWorld()); It; ++It)
+        if (It->ID >= 0) Pilots.Add(*It);
+    Pilots.Sort([](const ARunner& A, const ARunner& B){return A.ID < B.ID;});
+    return Pilots;
+}
+
+void ARelayState::SetPhase(int Value, float Duration)
+{
+    Phase = Value;
+    Until = Now() + Duration;
+    UE_LOG(LogTemp, Display, TEXT("RR phase=%d rule=%d round=%d pilots=%d score=%d-%d %s"), Phase, Rule, Round, Roster().Num(), Blue, Red, *Banner);
+    ForceNetUpdate();
+}
+
+void ARelayState::NewRound()
+{
+    Round++;
+    Banner.Empty();
+    Feed.Empty();
+    FeedUntil = 0;
+    BackAt.Init(0, Items().Num());
+    bContested = false;
+    SetPhase(Ready, 3);
+    for (TActorIterator<ARelayOrb> It(GetWorld()); It; ++It) It->Destroy();
+    for (auto* P : Roster())
+    {
+        P->Charge = 0;
+        Respawn(P);
+    }
+}
+
+void ARelayState::Respawn(ARunner* P)
+{
+    FVector Start = Starts()[FMath::Max(0, P->ID) % Starts().Num()];
+    if (Phase == Live)
+    {
+        double Best = -1;
+        auto Players = Roster();
+        for (auto Location : Starts())
+        {
+            double Space = 1.e9;
+            for (auto* Other : Players)
+                if (Other != P && Other->HP > 0)
+                    Space = FMath::Min(Space, FVector::DistSquared2D(Location, Other->GetActorLocation()));
+            if (Space > Best) { Best = Space; Start = Location; }
+        }
+    }
+    P->HP = 100;
+    P->Armor = P->Shards = P->Orbs = P->Kit = 0;
+    P->Hero = P->NextHero;
+    P->Firing = P->Hopping = false;
+    P->ReturnAt = P->SkillAt = P->UltEnd = P->FireAt = P->AnchorUntil = 0;
+    P->ThinkAt = P->MoveAt = 0;
+    P->ProtectedUntil = Phase == Live ? Now() + 1.25f : 0;
+    auto* Movement = P->GetCharacterMovement();
+    Movement->StopMovementImmediately();
+    Movement->SetMovementMode(MOVE_Walking);
+    P->GetCapsuleComponent()->SetCollisionEnabled(ECollisionEnabled::QueryAndPhysics);
+    auto Facing = (-Start).GetSafeNormal2D().Rotation();
+    P->TeleportTo(Start, Facing, false, true);
+    if (auto* C = P->GetController()) { C->SetControlRotation(Facing); C->ClientSetRotation(Facing, true); }
+    P->ForceNetUpdate();
+}
+
+void ARelayState::Frag(ARunner* Lost, ARunner* By)
+{
+    Lost->Falls++;
+    Lost->Firing = false;
+    Lost->ReturnAt = Survival(Rule) ? 0 : Now() + 2;
+    Lost->UltEnd = Lost->AnchorUntil = 0;
+    Lost->GetCharacterMovement()->DisableMovement();
+    Lost->GetCapsuleComponent()->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+    Lost->Effect(Lost->GetActorLocation(), Lost->GetActorLocation(), 5);
+    Feed = Lost->Alias + TEXT("   /   OUT");
+    if (By && By != Lost)
+    {
+        By->Kills++;
+        if (Rule == TDM) (By->Side == 0 ? Blue : Red)++;
+        Feed = By->Alias + TEXT("   >   ") + Lost->Alias;
+    }
+    FeedUntil = Now() + 3;
+    UE_LOG(LogTemp, Display, TEXT("RR frag: %s"), *Feed);
+}
+
+void ARelayState::Finish(ARunner* Winner, int Side, bool Draw)
+{
+    const bool Team = Teams(Rule);
+    bool End = !Survival(Rule);
+    if (Draw || (!Team && !Winner))
+    {
+        Banner = TEXT("НИЧЬЯ");
+    }
+    else
+    {
+        Banner = Team ? (Side == 0 ? TEXT("БИРЮЗОВЫЕ") : TEXT("КОРАЛЛОВЫЕ")) : Winner->Alias;
+        if (!End)
+        {
+            int32& Points = Team ? (Side == 0 ? Blue : Red) : Winner->Wins;
+            End = ++Points >= Target;
+        }
+        Banner += End ? TEXT("   /   ПОБЕДА") : TEXT("   /   РАУНД ВЫИГРАН");
+    }
+    SetPhase(End ? Results : Break, 4.f);
+}
+
+void ARelayState::CheckResult()
+{
+    auto Players = Roster();
+    bool Team = Teams(Rule), Last = Survival(Rule), Timeout = Now() >= Until;
+    int Count[2] = {}, Alive[2] = {}, Sum[2] = {};
+    int Best = -1, TopCount = 0;
+    ARunner* Top = nullptr;
+    for (auto* P : Players)
+    {
+        int Group = P->Side;
+        Count[Group]++;
+        if (P->HP > 0) { Alive[Group]++; Sum[Group] += P->HP + P->Armor; }
+        const int Value = Last ? (P->HP > 0 ? P->HP + P->Armor : 0) : P->Kills;
+        if (Value > Best) { Best = Value; TopCount = 1; Top = P; }
+        else if (Value == Best) TopCount++;
+    }
+    bContested |= Team ? Count[0] && Count[1] : Players.Num() > 1;
+    if (Last)
+    {
+        if (!bContested) { Until = Now() + Minutes * 60; return; }
+        if (Team)
+        {
+            if (Alive[0] && Alive[1] && !Timeout) return;
+            int Winner = Alive[0] == Alive[1] ? Sum[1] > Sum[0] : Alive[1] > Alive[0];
+            Finish(nullptr, Winner, Alive[0] == Alive[1] && Sum[0] == Sum[1]);
+        }
+        else if (Alive[0] + Alive[1] <= 1 || Timeout)
+            Finish(Top, 0, TopCount != 1 || Best <= 0);
+    }
+    else if (Team)
+    {
+        if (FMath::Max(Blue, Red) >= Target || Timeout) Finish(nullptr, Red > Blue, Blue == Red);
+    }
+    else if (Best >= Target || Timeout) Finish(Top, 0, TopCount != 1);
+}
+
+void ARelayState::Tick(float Dt)
+{
+    Super::Tick(Dt);
+    const float Clock = Now();
+    for (int i = 0; i < Tokens.Num(); ++i)
+    {
+        auto* Token = Tokens[i].Get();
+        if (!Token) continue;
+        const bool Show = BackAt.IsValidIndex(i) && Clock >= BackAt[i];
+        if (Show != Token->IsVisible()) Token->SetVisibility(Show, true);
+        if (!Show) continue;
+        Token->SetWorldLocationAndRotation(Items()[i].Floor + FVector(0,0,83 + 9 * FMath::Sin(3*Clock + i)), FRotator(0, 85*Clock, 0));
+    }
+#if !UE_BUILD_SHIPPING
+    static const bool NetCheck = FParse::Param(FCommandLine::Get(),TEXT("RRNetCheck"));
+    if (NetCheck)
+    {
+        const double Elapsed = GetWorld()->GetTimeSeconds();
+        if (HasAuthority() && Elapsed > 42) FPlatformMisc::RequestExit(false);
+        if (!HasAuthority())
+        {
+            auto* PC = GetWorld()->GetFirstPlayerController();
+            auto* P = PC ? Cast<ARunner>(PC->GetPawn()) : nullptr;
+            if (P && Phase == Live && !TestStep && Elapsed > 1)
+            {
+                PC->InputKey(FInputKeyEventArgs::CreateSimulated(EKeys::W,IE_Pressed,1.f));
+                PC->InputKey(FInputKeyEventArgs::CreateSimulated(EKeys::E,IE_Pressed,1.f));
+                TestStep++;
+            }
+            if (Elapsed > 3 && TestStep == 1 && P)
+            {
+                UE_LOG(LogTemp,Display,TEXT("RR NETWORK MOVE speed=%.1f server_dash=%d"),P->GetVelocity().Size2D(),int(P->SkillAt > 0));
+                PC->InputKey(FInputKeyEventArgs::CreateSimulated(EKeys::W,IE_Released,0.f));
+                TestStep++;
+            }
+            if (Elapsed > 5)
+            {
+                UE_LOG(LogTemp,Display,TEXT("RR NETWORK CLIENT phase=%d rule=%d pilots=%d items=%d pawn=%s"),Phase,Rule,Roster().Num(),BackAt.Num(),P ? *P->Alias : TEXT("missing"));
+                FPlatformMisc::RequestExit(false);
+            }
+        }
+    }
+#endif
+    if (!HasAuthority()) return;
+    if (Phase == Ready && Clock >= Until) SetPhase(Live, Minutes * 60);
+    if (Phase == Break && Clock >= Until) NewRound();
+    if (Phase == Live)
+    {
+        if (!Survival(Rule))
+            for (auto* P : Roster()) if (P->HP <= 0 && Clock >= P->ReturnAt) Respawn(P);
+        CheckResult();
+    }
+    if (bTest) TestTick();
+}
