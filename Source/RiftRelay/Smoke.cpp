@@ -14,7 +14,16 @@ using namespace Relay;
 void ARelayState::TestTick()
 {
     if (GetNetMode() != NM_Standalone) { bTest = false; return; }
-    if (Now() < TestTime) return;
+    if (Now() < TestTime)
+    {
+        if (TestStep==15 || TestStep==16)
+        {
+            auto* Controller=GetWorld()->GetFirstPlayerController();
+            const double Turn=TestStep==15 ? 44. : -44.;
+            Controller->SetControlRotation(Controller->GetControlRotation()+FRotator(0,Turn*GetWorld()->GetDeltaSeconds(),0));
+        }
+        return;
+    }
     auto* GM = GetWorld()->GetAuthGameMode<ARelayMode>();
     auto Players = Roster();
     auto Expect = [](bool Ok, const TCHAR* Case)
@@ -84,6 +93,9 @@ void ARelayState::TestTick()
             A->SetActorLocation(FVector(0,0,94));
             A->Pickup();
             Expect(A->Charge==25 && BackAt.Last()>Now(),TEXT("central charge"));
+            A->SetActorLocation(Items()[7].Floor+FVector(0,0,94));
+            A->Pickup();
+            Expect(A->Kit==Fan && A->Shards==12 && A->Message==TEXT("PRISM"),TEXT("Prism pickup feedback"));
             A->SetActorLocation(Items()[0].Floor+FVector(0,0,94));
             A->Pickup();
             Expect(A->Kit == Orb && A->Orbs == 8,TEXT("shared Nova"));
@@ -106,6 +118,7 @@ void ARelayState::TestTick()
             SetPhase(Live,60);
             break;
         case 3:
+        {
             A->Ability(false);
             Expect(A->Hero == 1 && A->AnchorUntil > Now(),TEXT("Echo mark"));
             A->SkillAt = 0;
@@ -113,14 +126,27 @@ void ARelayState::TestTick()
             A->SetActorLocation(Home + FVector(100,0,0));
             A->Ability(false);
             Expect(A->AnchorUntil == 0 && FVector::Dist(A->GetActorLocation(),Home)<5,TEXT("Echo return"));
+            FVector Point;
+            const FVector Old=C->GetActorLocation();
+            C->SetActorLocation(A->GetActorLocation()+FVector(250,0,0));
+            PC->SetControlRotation(FRotator::ZeroRotator);
+            Expect(A->AimTarget(Point)==C && !A->Foe(C),TEXT("aim ally"));
+            C->SetActorLocation(Old);
             C->Hit(50,A);
             Expect(C->HP == 100,TEXT("friendly fire disabled"));
             B->Hit(500,A);
             CheckResult();
             Expect(Blue == 1 && Phase == Results,TEXT("TDM team limit"));
+            PC->Row=1;
+            for (int i=1; i<=5; ++i)
+            {
+                PC->Change(1);
+                Expect(PC->Arena==i%5 && Arena==0 && Built==0,TEXT("browse after results without replacing live court"));
+            }
             GM->BeginMatch(LMS,3,2,1,0);
             SetPhase(Live,60);
             break;
+        }
         case 4:
             B->Hit(500,A); C->Hit(500,A); D->Hit(500,A);
             CheckResult();
@@ -160,6 +186,13 @@ void ARelayState::TestTick()
             A->Alternative();
             Expect(A->Charge==100,TEXT("missed copy refund"));
             B->SetActorLocation(A->GetActorLocation()+FVector(155,0,0));
+            FVector Point;
+            PC->SetControlRotation(FRotator::ZeroRotator);
+            Expect(A->AimTarget(Point)==B && A->Foe(B),TEXT("aim enemy"));
+            Expect(HealthTint(67)==0x4aff79 && HealthTint(66)==0xffdc27 && HealthTint(25)==0xffdc27 &&
+                HealthTint(24)==0xff3f36,TEXT("health tint boundaries"));
+            PC->SetControlRotation(FRotator(0,180,0));
+            Expect(!A->AimTarget(Point),TEXT("aim off target"));
             A->GetController()->SetControlRotation(FRotator(-23,0,0));
             A->Select(Blade);
             A->Alternative();
@@ -193,33 +226,37 @@ void ARelayState::TestTick()
             break;
         case 12:
             UE_LOG(LogTemp,Display,TEXT("RR CONTROL run=%.1f"),A->GetVelocity().Size2D());
-            Expect(FMath::IsNearlyEqual(A->GetVelocity().Size2D(),1150.,3.),TEXT("run speed"));
+            Expect(FMath::IsNearlyEqual(A->GetVelocity().Size2D(),RunSpeed,3.),TEXT("run speed"));
             Key(EKeys::Four,true);
             TestTime=Now()+.25f;
             break;
         case 13:
             UE_LOG(LogTemp,Display,TEXT("RR CONTROL blade=%.1f"),A->GetVelocity().Size2D());
-            Expect(A->Kit==Blade && A->GetVelocity().Size2D()>1480,TEXT("blade speed"));
+            Expect(A->Kit==Blade && FMath::IsNearlyEqual(A->GetVelocity().Size2D(),BladeSpeed,3.),TEXT("blade speed"));
             Key(EKeys::SpaceBar,true);
-            TestTime=Now()+.1f;
+            TestTime=Now()+.18f;
             break;
         case 14:
-            Key(EKeys::W,false);
+            Expect(FMath::IsNearlyEqual(A->GetVelocity().Size2D(),BladeSpeed,4.) && A->GetCharacterMovement()->IsFalling(),TEXT("no straight jump boost"));
             Key(EKeys::D,true);
-            TestTime=Now()+.12f;
+            TestTime=Now()+.40f;
             break;
         case 15:
-            PC->SetControlRotation(FRotator(0,19,0));
-            TestTime=Now()+.12f;
+            UE_LOG(LogTemp,Display,TEXT("RR CONTROL diagonal=%.1f"),A->GetVelocity().Size2D());
+            Expect(A->GetVelocity().Size2D()>1380,TEXT("W+D and right turn"));
+            Key(EKeys::W,false);
+            Key(EKeys::D,false);
+            Key(EKeys::A,true);
+            TestTime=Now()+.65f;
             break;
         case 16:
-            UE_LOG(LogTemp,Display,TEXT("RR CONTROL strafe=%.1f"),A->GetVelocity().Size2D());
-            Expect(A->GetVelocity().Size2D()>1650,TEXT("air strafe and yaw"));
+            UE_LOG(LogTemp,Display,TEXT("RR CONTROL chain=%.1f z=%.1f"),A->GetVelocity().Size2D(),A->GetActorLocation().Z);
+            Expect(A->GetVelocity().Size2D()>1530 && A->GetActorLocation().Z>155,TEXT("A and left turn carry through landing"));
             Key(EKeys::F1,true);
             TestTime=Now()+.1f;
             break;
         case 17:
-            Expect(PC->Menu() && PC->bShowMouseCursor && !A->Hopping && !PC->IsInputKeyDown(EKeys::D),TEXT("menu flush and cursor"));
+            Expect(PC->Menu() && PC->bShowMouseCursor && !A->Hopping && !PC->IsInputKeyDown(EKeys::A),TEXT("menu flush and cursor"));
             Key(EKeys::F1,false);
             Key(EKeys::F1,true);
             TestTime=Now()+.1f;

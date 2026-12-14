@@ -68,17 +68,7 @@ void ARelayPC::Change(int Dir)
             Target = Survival(Rule) ? 3 : 15;
             Minutes = Survival(Rule) ? 2 : 5;
             break;
-        case 1:
-        {
-            Arena = (Arena+5+Dir)%5;
-            auto* S=GetWorld()->GetGameState<ARelayState>();
-            if (S && S->Phase==Lobby)
-            {
-                S->Arena=Arena;
-                S->Rebuild();
-            }
-            break;
-        }
+        case 1: Arena = (Arena+5+Dir)%5; break;
         case 2: Hero = (Hero + 3 + Dir) % 3; break;
         case 3: Bots = (Bots + 10 + Dir) % 10; break;
         case 4: Target = FMath::Clamp(Target + Dir, 1, 50); break;
@@ -185,6 +175,30 @@ void ARelayPC::UpdateRotation(float DeltaTime)
     if (!Menu()) Super::UpdateRotation(DeltaTime);
 }
 
+void URelayMovement::UpdateCharacterStateBeforeMovement(float Dt)
+{
+    Super::UpdateCharacterStateBeforeMovement(Dt);
+    LandedThisMove=false;
+    // Use the rotation at the previous movement update, not mouse pixels per render frame.
+    // The autonomous client and server both receive the view rotation with the move.
+    TurnRate = Dt > SMALL_NUMBER && CharacterOwner ?
+        FMath::FindDeltaAngleDegrees(GetLastUpdateRotation().Yaw,CharacterOwner->GetActorRotation().Yaw)/Dt : 0.;
+}
+
+bool URelayMovement::CanDelaySendingMove(const FSavedMovePtr& NewMove)
+{
+    // Do not merge away a turn or a landing boundary during client prediction.
+    return !IsFalling() && !LandedThisMove && Super::CanDelaySendingMove(NewMove);
+}
+
+void URelayMovement::SetPostLandedPhysics(const FHitResult& Hit)
+{
+    Super::SetPostLandedPhysics(Hit);
+    // PhysFalling may run PhysWalking for a fraction of this same move. Give the
+    // next jump a chance to start before applying any ground friction.
+    LandedThisMove=true;
+}
+
 void URelayMovement::CalcVelocity(float Dt, float Friction, bool bFluid, float Braking)
 {
     if (!HasValidData() || bFluid || HasAnimRootMotion() || (!IsFalling() && !IsMovingOnGround()))
@@ -192,33 +206,42 @@ void URelayMovement::CalcVelocity(float Dt, float Friction, bool bFluid, float B
         Super::CalcVelocity(Dt, Friction, bFluid, Braking);
         return;
     }
-    FVector Horizontal(Velocity.X, Velocity.Y, 0);
     const auto* Pilot = Cast<ARunner>(CharacterOwner);
-    const double RunSpeed = Pilot && Pilot->Kit == Blade ? 1495. : 1150.;
-    const bool Air = IsFalling();
+    const double Run = BaseSpeed(Pilot ? Pilot->Kit : Pulse);
     const FVector Wish = Acceleration.GetSafeNormal2D();
-    // Bound acceleration per substep so a hitch does not turn a strafe into a teleport.
-    const int Steps = FMath::Clamp(FMath::CeilToInt(Dt*120),1,16);
-    const double H = double(Dt)/Steps;
-    for (int i=0; i<Steps; ++i)
+    FVector Flat(Velocity.X,Velocity.Y,0);
+    if (IsMovingOnGround())
     {
-        if (!Air)
-        {
-            const double Speed = Horizontal.Size();
-            if (Speed>0)
-            {
-                const double Brake = Wish.IsNearlyZero() ? 14600. : FMath::Max(420.,Speed)*9.;
-                Horizontal *= FMath::Max(0.,Speed-Brake*H)/Speed;
-            }
-        }
-        // Only cap the projection on the input direction. A/D + a matching yaw
-        // change can add momentum without repeatedly boosting straight jumps.
-        const double Limit = Air ? FMath::Min(635., RunSpeed*.49) : RunSpeed;
-        const double Gain = FMath::Clamp(Limit-(Horizontal|Wish),0.,(Air? 4850. : 24300.)*H);
-        Horizontal = (Horizontal+Wish*Gain).GetClampedToMaxSize(Air ? 2180. : FMath::Max(RunSpeed,Horizontal.Size()));
+        if (LandedThisMove) return;
+        const double Rate = Wish.IsNearlyZero() ? 14600. : 10800.;
+        Flat += (Wish*Run-Flat).GetClampedToMaxSize(Rate*Dt);
     }
-    Velocity.X = Horizontal.X;
-    Velocity.Y = Horizontal.Y;
+    else if (!Wish.IsNearlyZero())
+    {
+        const double Speed = Flat.Size();
+        const double SideInput = Wish | CharacterOwner->GetActorRightVector();
+        const double ForwardInput = Wish | CharacterOwner->GetActorForwardVector();
+        const bool Carve = Speed>Run*.45 && FMath::Abs(SideInput)>.45 &&
+            ForwardInput>-.35 && TurnRate*SideInput>0;
+        if (Carve)
+        {
+            // Both A/D and W+A/D work. Reward the arc actually turned, cap
+            // instantaneous flicks, and keep the horizontal impulse across hops.
+            const double Arc = FMath::Clamp(TurnRate,-110.,110.)*Dt;
+            const double Gain = FMath::Min(6.8*FMath::Abs(Arc),FMath::Max(0.,StrafeLimit-Speed));
+            Flat = Flat.RotateAngleAxis(Arc,FVector::UpVector)*((Speed+Gain)/Speed);
+        }
+        else
+        {
+            // Allow corrections in flight. Holding a diagonal or turning the
+            // wrong way must not manufacture speed.
+            const double Projection = Flat | Wish;
+            const double Change = FMath::Clamp(Run-Projection,0.,(Projection<0 ? 2400. : 1250.)*Dt);
+            Flat = (Flat+Wish*Change).GetClampedToMaxSize(FMath::Max(Speed,Run));
+        }
+    }
+    Velocity.X=Flat.X;
+    Velocity.Y=Flat.Y;
 }
 
 ARunner::ARunner(const FObjectInitializer& Init) :
@@ -293,7 +316,15 @@ void ARunner::CalcCamera(float Dt, FMinimalViewInfo& Out)
     auto* S = GetWorld()->GetGameState<ARelayState>();
     if (!S) return;
     const auto* PC = Cast<ARelayPC>(GetController());
-    if (S->Phase == Lobby || (PC && PC->Menu()) || S->Phase == Results || HP <= 0)
+    if (S->Phase == Lobby)
+    {
+        const FVector Views[] = {{-2770,-1520,1210},{-2240,-1880,1530},{-2780,1170,1260},
+            {-2520,-1430,2000},{-1730,-1910,1530}};
+        Out.Location=Views[S->Arena];
+        Out.Rotation=(FVector(100,-810,S->Arena ? 75 : 410)-Out.Location).Rotation();
+        Out.FOV=82;
+    }
+    else if ((PC && PC->Menu()) || S->Phase == Results || HP <= 0)
     {
         const double T = GetWorld()->GetTimeSeconds() * .047;
         const double Arc = HP <= 0 && S->Phase == Live ? T : .4 + .12*FMath::Sin(T);
@@ -315,7 +346,7 @@ void ARunner::CalcCamera(float Dt, FMinimalViewInfo& Out)
             SetPerspective(FVector::DistSquared(Begin,Out.Location)>95*95);
         }
         else SetPerspective(false);
-        Out.FOV += FMath::Max(0.f, float(GetVelocity().Size2D()) - 1150.f)*.004f;
+        Out.FOV += FMath::Max(0.f, float(GetVelocity().Size2D()) - float(RunSpeed))*.004f;
     }
 }
 

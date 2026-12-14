@@ -47,9 +47,16 @@ void ARunner::BuildModel()
         Put(Model,0,{-32,Sign*17.,5},{11,12,16},Black);
         Put(Model,0,{-38,Sign*17.,5},{4,9,4},Gold);
     }
-    Put(Model,0,{42,10,23},{59,17,18},Black);
-    Put(Model,0,{58,10,26},{34,18,14},Shell);
-    Put(Model,0,{73,10,26},{7,12,10},Light,Zero,true);
+    Grip=Joint(Model,FVector(18,10,20));
+    Put(Grip,0,{24,0,3},{59,17,18},Black);
+    Put(Grip,0,{40,0,6},{34,18,14},Shell);
+    Put(Grip,0,{55,0,6},{7,12,10},Light,Zero,true);
+    BladeGrip=Joint(Model,FVector(32,14,13));
+    Put(BladeGrip,0,{5,0,3},{18,6,6},Black);
+    Put(BladeGrip,0,{14,0,3},{4,7,18},Gold);
+    Put(BladeGrip,0,{31,0,3},{32,3,8},Shell);
+    Put(BladeGrip,0,{32,0,7},{35,4,2},Light,Zero,true);
+    Put(BladeGrip,3,{50,0,3},{9,3,11},Shell,FRotator(-90,0,0));
     for (int Sign : {-1,1})
     {
         auto* Hip = Joint(Model,FVector(0,Sign*14,-12));
@@ -114,28 +121,53 @@ void ARunner::Animate(float Dt)
 {
     auto* S = GetWorld()->GetGameState<ARelayState>();
     if (!S) return;
-    bool Show = HP > 0 && S->Phase != Lobby;
-    if (Show != Model->IsVisible()) Model->SetVisibility(Show,true);
-    const auto* PC = Cast<ARelayPC>(GetController());
-    bool Local = Show && IsPlayerControlled() && IsLocallyControlled() && S->Phase != Results && (!PC || !PC->Menu());
-    Local=Local && (!PC || !PC->ThirdPerson);
-    const bool BladeOut=Local && Kit==Blade;
+    const bool Alive=HP>0 && S->Phase!=Lobby;
+    if (Alive!=WasAlive)
+    {
+        Collapse=0;
+        Lowering=0;
+        LastKit=-1;
+        WasAlive=Alive;
+    }
+    if (!Alive) Collapse=FMath::Min(1.f,Collapse+Dt/.58f);
+    const bool Show=Alive || (Collapse<1 && S->Phase!=Lobby);
+    if (Show!=Model->IsVisible()) Model->SetVisibility(Show,true);
+
+    // Keep the previous silhouette until the hand drops below the camera.
+    // Reversing a selection part way through a swap reverses the motion.
+    const auto* PC=Cast<ARelayPC>(GetController());
+    const bool FirstPerson=Alive && IsPlayerControlled() && IsLocallyControlled() && S->Phase!=Results &&
+        (!PC || (!PC->Menu() && !PC->ThirdPerson));
+    const bool JustFired=GetWorld()->TimeSeconds-ShotAt<.048;
+    const int Previous=LastKit;
+    if (LastKit<0 || (JustFired && Kit==(ShotKit==10 ? Blade : ShotKit)))
+    {
+        Lowering=0;
+        LastKit=Kit;
+    }
+    else if (LastKit!=Kit)
+    {
+        Lowering=FMath::Min(1.f,Lowering+Dt/.095f);
+        if (Lowering>=1) LastKit=Kit;
+    }
+    else Lowering=FMath::Max(0.f,Lowering-Dt/.14f);
+    const float Dip=FMath::SmoothStep(0.f,1.f,Lowering);
+    const bool BladeOut=FirstPerson && LastKit==Blade;
     if (BladeOut!=Edge->IsVisible()) Edge->SetVisibility(BladeOut,true);
-    Local=Local && !BladeOut;
-    bool KitChanged = LastKit != Kit;
-    if (Local != Hand->IsVisible() || KitChanged)
+    const bool Local=FirstPerson && !BladeOut;
+    if (Local!=Hand->IsVisible() || Previous!=LastKit)
     {
         Hand->SetVisibility(Local,true);
-        for (int i=0; i<Vanes.Num(); ++i) Vanes[i]->SetVisibility(Local && Kit == (i<2 ? Fan : Orb));
-        LastKit = Kit;
+        for (int i=0; i<Vanes.Num(); ++i) Vanes[i]->SetVisibility(Local && LastKit==(i<2 ? Fan : Orb));
     }
-    const bool Lit=Local && GetWorld()->TimeSeconds-ShotAt<.048;
+    const bool Lit=Local && JustFired;
     if (Lit!=Flash->IsVisible()) Flash->SetVisibility(Lit);
     bool Anchored = AnchorUntil > S->Now();
     if (Beacon->IsVisible()!=Anchored) Beacon->SetVisibility(Anchored);
     if (Anchored) Beacon->SetWorldLocation(Anchor-FVector(0,0,82));
     bool Ult = UltEnd > S->Now();
-    const bool Struck=SparkUntil>S->Now();
+    const float Stagger=FMath::Clamp((SparkUntil-S->Now())/.21f,0.f,1.f);
+    const bool Struck=Stagger>.60f;
     const int Paint = (Teams(S->Rule) ? Side : 1) + Hero*2 + (Ult ? 8 : 0) + (Struck ? 16 : 0);
     if (Show)
     {
@@ -149,18 +181,33 @@ void ARunner::Animate(float Dt)
         Plates[1]->SetRelativeScale3D(Hero == 0 ? FVector(.17,.41,.58) : FVector(.32,.54,.35));
         LastPaint = Paint;
     }
-    float Run = FMath::Min(1.f,float(GetVelocity().Size2D()/1050.));
+    if (!Show) return;
+    const float Flinch=Alive ? FMath::Sin(PI*FMath::Sqrt(1-Stagger))*Stagger : 0;
+    const float Fall=FMath::SmoothStep(0.f,.80f,Collapse);
+    const float Scale=1-.99f*FMath::SmoothStep(.60f,1.f,Collapse);
+    const float Lean=(ID%2 ? 1 : -1);
+    // Keep the collision capsule authoritative. Flinch, tumble and shrink only the visible suit.
+    Model->SetRelativeTransform(FTransform(
+        FRotator(14*Flinch+88*Fall,Lean*Fall*21,Lean*(10*Flinch+22*Fall)),
+        FVector(-8*Flinch-52*Fall,Lean*18*Fall,-5*Flinch-86*Fall*Fall+24*Fall*Scale),FVector(Scale)));
+    if (BladeGrip->IsVisible()!=(LastKit==Blade)) BladeGrip->SetVisibility(LastKit==Blade,true);
+    if (Grip->IsVisible()!=(LastKit!=Blade)) Grip->SetVisibility(LastKit!=Blade,true);
+    if (LastKit==Blade) BladeGrip->SetRelativeRotation(FRotator(42-75*Dip-55*Kick,-4-38*Kick,15*Dip));
+    Grip->SetRelativeRotation(FRotator(-56*Dip-25*Fall+11*Kick,8*Dip,14*Dip));
+    Grip->SetRelativeScale3D(
+        LastKit==Orb ? FVector(1.05,1.48,1.48) : LastKit==Fan ? FVector(.91,1.6,1) : FVector::OneVector);
+    float Run = FMath::Min(1.f,float(GetVelocity().Size2D()/RunSpeed));
     Step += Dt*Run*17;
     float Swing = FMath::Sin(Step)*Run;
-    for (int i=0;i<Legs.Num();++i) Legs[i]->SetRelativeRotation(FRotator((i?1:-1)*Swing*36,0,0));
+    for (int i=0;i<Legs.Num();++i) Legs[i]->SetRelativeRotation(FRotator((i?1:-1)*(Swing*36+Fall*17),0,0));
     Kick = FMath::Max(0.f,Kick - Dt*7.5f);
     if (BladeOut)
-        Edge->SetRelativeTransform(FTransform(FRotator(-22+Kick*46,6-Kick*35,12+Swing*4),
-            FVector(39+Kick*9,19-22*Kick+.8*Swing,-19+.9*FMath::Abs(Swing))));
+        Edge->SetRelativeTransform(FTransform(FRotator(-22+Kick*46-44*Dip,6-Kick*35+15*Dip,12+Swing*4+33*Dip),
+            FVector(39+Kick*9-10*Dip,19-22*Kick+.8*Swing+9*Dip,-19+.9*FMath::Abs(Swing)-55*Dip)));
     if (Local)
     {
         const float Recoil=Kick*Kick*(ShotKit==0 ? .64f : 1.3f);
-        Hand->SetRelativeLocation(FVector(37-Recoil*6,16+.55*Swing,-14+.65*FMath::Abs(Swing)));
-        Hand->SetRelativeRotation(FRotator(2+Recoil*10,-5,2*Swing));
+        Hand->SetRelativeLocation(FVector(37-Recoil*6-7*Dip,16+.55*Swing+5*Dip,-14+.65*FMath::Abs(Swing)-29*Dip));
+        Hand->SetRelativeRotation(FRotator(2+Recoil*10-39*Dip,-5+12*Dip,2*Swing+24*Dip));
     }
 }

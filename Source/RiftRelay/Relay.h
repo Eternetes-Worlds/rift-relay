@@ -11,6 +11,7 @@
 
 class ARunner;
 class UCameraComponent;
+class UInstancedStaticMeshComponent;
 class UStaticMeshComponent;
 
 namespace Relay
@@ -19,6 +20,9 @@ namespace Relay
     enum Phase { Lobby, Ready, Live, Break, Results };
     enum Item { Med, Shield, Burst, Nova, Pad, Core };
     enum Kit { Pulse, Fan, Orb, Blade };
+    constexpr double RunSpeed = 980., BladeSpeed = 1300., StrafeLimit = 1890.;
+    inline double BaseSpeed(int KitId) { return KitId==Blade ? BladeSpeed : RunSpeed; }
+    inline uint32 HealthTint(int HP) { return HP>66 ? 0x4aff79 : HP>=25 ? 0xffdc27 : 0xff3f36; }
     inline bool Teams(int RuleId) { return RuleId == TDM || RuleId == LTS; }
     inline bool Survival(int RuleId) { return RuleId == LMS || RuleId == LTS; }
     inline const TCHAR* RuleName(int Id)
@@ -43,6 +47,14 @@ namespace Relay
         const TCHAR* Names[] = { TEXT("Гелиодром"), TEXT("Акведук"), TEXT("Палата приливов"), TEXT("Разлом"), TEXT("Бастион") };
         return Names[FMath::Clamp(Index,0,4)];
     }
+    enum EffectType { Tracer=0, Spread=1, Launch=2, Explosion=3, Shift=4, Elimination=5,
+        Power=6, Pellet=7, Slash=10, Impact=20 };
+    struct Visual
+    {
+        FVector Origin, End;
+        int Kind;
+        float Age;
+    };
     void BuildCourt(UWorld* World);
     void WarmAudio();
     void Tint(UStaticMeshComponent* Part, FLinearColor Color, bool Glow = false);
@@ -79,6 +91,11 @@ public:
     UFUNCTION() void Rebuild();
     UPROPERTY(Transient) TObjectPtr<AActor> Geometry;
     int Built = -1;
+    void AddVisual(FVector From, FVector To, int Kind);
+    void UpdateVisuals(float Dt);
+    TArray<Relay::Visual> Visuals;
+    UPROPERTY(Transient) TArray<TObjectPtr<UInstancedStaticMeshComponent>> FXMeshes;
+    TArray<TArray<FTransform>> FXTransforms;
     UPROPERTY(Replicated) int32 Rule = 0;
     UPROPERTY(Replicated) int32 Phase = 0;
     UPROPERTY(Replicated) int32 Round = 0;
@@ -136,7 +153,13 @@ class URelayMovement : public UCharacterMovementComponent
 {
     GENERATED_BODY()
 public:
+    virtual void UpdateCharacterStateBeforeMovement(float Dt) override;
+    virtual bool CanDelaySendingMove(const FSavedMovePtr& NewMove) override;
+    virtual void SetPostLandedPhysics(const FHitResult& Hit) override;
     virtual void CalcVelocity(float Dt, float Friction, bool bFluid, float Braking) override;
+private:
+    double TurnRate = 0;
+    bool LandedThisMove = false;
 };
 
 UCLASS()
@@ -152,6 +175,8 @@ public:
     virtual void GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& Out) const override;
     UPROPERTY(VisibleAnywhere) TObjectPtr<UCameraComponent> Eyes;
     UPROPERTY(Transient) TObjectPtr<USceneComponent> Model;
+    UPROPERTY(Transient) TObjectPtr<USceneComponent> Grip;
+    UPROPERTY(Transient) TObjectPtr<USceneComponent> BladeGrip;
     UPROPERTY(Transient) TObjectPtr<USceneComponent> Hand;
     UPROPERTY(Transient) TObjectPtr<USceneComponent> Edge;
     UPROPERTY(Transient) TObjectPtr<UStaticMeshComponent> Flash;
@@ -205,7 +230,8 @@ public:
     UFUNCTION(Server, Reliable) void Ability(bool Ultimate);
     UFUNCTION(Server, Reliable) void ChooseHero(int32 Choice);
     UFUNCTION(NetMulticast, Unreliable) void Effect(FVector_NetQuantize From, FVector_NetQuantize To, int32 FX);
-    UFUNCTION(Client, Unreliable) void NotifyPilot(int32 Kind, int32 Value);
+    UFUNCTION(Client, Reliable) void NotifyPilot(int32 Kind, int32 Value);
+    ARunner* AimTarget(FVector& End) const;
     bool Active() const;
     bool Foe(const ARunner* Other) const;
     void Hit(int Power, ARunner* Source);
@@ -237,6 +263,8 @@ public:
     float Kick = 0, Step = 0, HurtAt = -10, MarkAt = -10, MessageUntil = -10;
     FString Message;
     int LastPaint = -1, LastKit = -1;
+    float Lowering = 0, Collapse = 1;
+    bool WasAlive = false;
 };
 
 UCLASS()
@@ -255,6 +283,7 @@ class ARelayHUD : public AHUD
 {
     GENERATED_BODY()
 public:
+    virtual void BeginPlay() override;
     virtual void DrawHUD() override;
 private:
     void Box(float X, float Y, float W, float H, FLinearColor Color);
@@ -264,5 +293,6 @@ private:
     void Overlay(ARelayState* S, ARunner* P);
     UPROPERTY(Transient) TObjectPtr<UFont> Face;
     UPROPERTY(Transient) TObjectPtr<UTexture2D> Logo;
+    UPROPERTY(Transient) TArray<TObjectPtr<UTexture2D>> ArenaPhotos;
     float ScaleUI = 1, WUI = 0, HUI = 0;
 };

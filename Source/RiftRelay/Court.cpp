@@ -165,13 +165,13 @@ void Relay::BuildCourt(UWorld* World)
     auto Deck = [&](double X,double Y,double Z,double W,double D,uint32 Accent)
     {
         Court.Add({X,Y,Z-38},{W,D,76},InkBlue,true);
-        Court.Add({X,Y,Z-8},{W+3,D+3,16},Trim);
+        Court.Add({X,Y,Z-6},{W+3,D+3,16},Trim);
         Court.Add({X,Y,Z-24},{W+5,D+5,9},Accent,false,Zero,0,true);
     };
     auto Pillar = [&](double X,double Y,double H,double D,uint32 Accent)
     {
         Court.Add({X,Y,H*.5},{D,D,H},Sand,true,Zero,2);
-        for (double Z : {32.,H-32}) Court.Add({X,Y,Z},{D+24,D+24,64},Trim,false,Zero,2);
+        for (double Z : {32.,H-30}) Court.Add({X,Y,Z},{D+24,D+24,64},Trim,false,Zero,2);
         Court.Add({X,Y,H-82},{D+9,D+9,20},Accent,false,Zero,2,true);
     };
     if (Map==3)
@@ -347,7 +347,7 @@ void Relay::BuildCourt(UWorld* World)
         auto Rot = FRotator(0,A,0);
         Court.Add(Rot.RotateVector(FVector(540,0,3)),{27,89,4},j%3 ? InkBlue : Gold,false,Rot);
         double R = FMath::DegreesToRadians(A);
-        for (int k : {-1,1})
+        if (!Map) for (int k : {-1,1})
         {
             double Size = k < 0 ? 535. : 452.;
             Court.Add({0,Size*FMath::Cos(R),1300+Size*FMath::Sin(R)},{86,Size*.185, k<0?62.:23.},k<0?InkBlue:Gold,false,FRotator(0,0,-A),0,k>0);
@@ -366,12 +366,15 @@ void Relay::BuildCourt(UWorld* World)
                 Court.Add(Cloud+Rot.RotateVector(FVector(0,k*730,0)),{1070,1900,930.-FMath::Abs(k)*308},0xfff8e6,false,Rot,1,true);
         }
     }
-    Court.Add({0,0,1300},{255,255,255},Gold,false,FRotator(45,34,0),0,true);
-    Court.Add({0,0,1300},{205,205,205},0xffe6ab,false,FRotator(-45,34,0),0,true);
-    for (int i=0; i<12; ++i)
+    if (!Map)
     {
-        const double A = PI*i/6;
-        Court.Add({0,381*FMath::Cos(A),1300+381*FMath::Sin(A)},{34,93,33},Trim,false,FRotator(0,0,-30*i));
+        Court.Add({0,0,1300},{255,255,255},Gold,false,FRotator(45,34,0),0,true);
+        Court.Add({0,0,1300},{205,205,205},0xffe6ab,false,FRotator(-45,34,0),0,true);
+        for (int i=0; i<12; ++i)
+        {
+            const double A = PI*i/6;
+            Court.Add({0,381*FMath::Cos(A),1300+381*FMath::Sin(A)},{34,93,33},Trim,false,FRotator(0,0,-30*i));
+        }
     }
     for (auto Spot : Items())
     {

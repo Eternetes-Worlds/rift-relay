@@ -204,7 +204,7 @@ void ARelayState::Respawn(ARunner* P)
     P->Hero = P->NextHero;
     P->Firing = P->Hopping = false;
     P->ReturnAt = P->SkillAt = P->UltEnd = P->FireAt = P->AnchorUntil = 0;
-    P->ThinkAt = P->MoveAt = 0;
+    P->ThinkAt = P->MoveAt = P->SparkUntil = 0;
     P->ProtectedUntil = Phase == Live ? Now() + 1.25f : 0;
     auto* Movement = P->GetCharacterMovement();
     Movement->StopMovementImmediately();
@@ -218,7 +218,7 @@ void ARelayState::Respawn(ARunner* P)
 
 void ARelayState::Frag(ARunner* Lost, ARunner* By)
 {
-    if (Lost->Replica) { Lost->RemoveCopy(); return; }
+    if (Lost->Replica) { Lost->Effect(Lost->GetActorLocation(),Lost->GetActorLocation(),Elimination); Lost->RemoveCopy(); return; }
     if (By && By->Replica) By=By->Original;
     Lost->ClearPower();
     Lost->Falls++;
@@ -227,7 +227,7 @@ void ARelayState::Frag(ARunner* Lost, ARunner* By)
     Lost->UltEnd = Lost->AnchorUntil = 0;
     Lost->GetCharacterMovement()->DisableMovement();
     Lost->GetCapsuleComponent()->SetCollisionEnabled(ECollisionEnabled::NoCollision);
-    Lost->Effect(Lost->GetActorLocation(), Lost->GetActorLocation(), 5);
+    Lost->Effect(Lost->GetActorLocation(), Lost->GetActorLocation(), Elimination);
     Feed = Lost->Alias + TEXT("   /   OUT");
     if (By && By != Lost)
     {
@@ -299,6 +299,7 @@ void ARelayState::CheckResult()
 void ARelayState::Tick(float Dt)
 {
     Super::Tick(Dt);
+    UpdateVisuals(Dt);
     const float Clock = Now();
     for (int i = 0; i < Tokens.Num(); ++i)
     {
@@ -329,7 +330,20 @@ void ARelayState::Tick(float Dt)
     if (NetCheck)
     {
         const double Elapsed = GetWorld()->GetTimeSeconds();
-        if (HasAuthority() && Elapsed > 42) FPlatformMisc::RequestExit(false);
+        if (HasAuthority())
+        {
+            for (auto* Other : Roster())
+            {
+                if (Other->Bot || Other->IsLocallyControlled() || !Other->GetCharacterMovement()->IsFalling()) continue;
+                if (Elapsed>TestTime)
+                {
+                    TestTime=Elapsed+.20f;
+                    UE_LOG(LogTemp,Display,TEXT("RR NETWORK HOST airborne=%.1f yaw=%.1f"),
+                        Other->GetVelocity().Size2D(),Other->GetActorRotation().Yaw);
+                }
+            }
+            if (Elapsed>42) FPlatformMisc::RequestExit(false);
+        }
         if (!HasAuthority())
         {
             auto* PC = GetWorld()->GetFirstPlayerController();
@@ -340,11 +354,33 @@ void ARelayState::Tick(float Dt)
                 PC->InputKey(FInputKeyEventArgs::CreateSimulated(EKeys::E,IE_Pressed,1.f));
                 TestStep++;
             }
-            if (Elapsed > 3 && TestStep == 1 && P)
+            if (P && TestStep==1 && Elapsed>1.8)
             {
-                UE_LOG(LogTemp,Display,TEXT("RR NETWORK MOVE speed=%.1f server_dash=%d"),P->GetVelocity().Size2D(),int(P->SkillAt > 0));
-                PC->InputKey(FInputKeyEventArgs::CreateSimulated(EKeys::W,IE_Released,0.f));
+                PC->InputKey(FInputKeyEventArgs::CreateSimulated(EKeys::SpaceBar,IE_Pressed,1.f));
+                PC->InputKey(FInputKeyEventArgs::CreateSimulated(EKeys::D,IE_Pressed,1.f));
                 TestStep++;
+            }
+            if (P && TestStep==2)
+            {
+                PC->SetControlRotation(PC->GetControlRotation()+FRotator(0,40*Dt,0));
+                if (Elapsed>2.42)
+                {
+                    UE_LOG(LogTemp,Display,TEXT("RR NETWORK RIGHT speed=%.1f"),P->GetVelocity().Size2D());
+                    PC->InputKey(FInputKeyEventArgs::CreateSimulated(EKeys::D,IE_Released,0.f));
+                    PC->InputKey(FInputKeyEventArgs::CreateSimulated(EKeys::A,IE_Pressed,1.f));
+                    TestStep++;
+                }
+            }
+            else if (P && TestStep==3)
+            {
+                PC->SetControlRotation(PC->GetControlRotation()+FRotator(0,-40*Dt,0));
+                if (Elapsed>3.1)
+                {
+                    UE_LOG(LogTemp,Display,TEXT("RR NETWORK MOVE speed=%.1f server_dash=%d"),P->GetVelocity().Size2D(),int(P->SkillAt > 0));
+                    for (auto Key : {EKeys::A,EKeys::W,EKeys::SpaceBar})
+                        PC->InputKey(FInputKeyEventArgs::CreateSimulated(Key,IE_Released,0.f));
+                    TestStep++;
+                }
             }
             if (Elapsed > 5)
             {
