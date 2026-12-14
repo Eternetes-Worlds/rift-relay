@@ -292,6 +292,8 @@ public:
     FRotator BotView = FRotator::ZeroRotator;
     float Kick = 0, Step = 0, HurtAt = -10, MarkAt = -10, MessageUntil = -10;
     FString Message;
+    int HintKit = INDEX_NONE;
+    FString PickupLabel() const;
     int LastPaint = -1, LastKit = -1;
     float Lowering = 0, Collapse = 1;
     bool WasAlive = false;

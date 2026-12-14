@@ -346,6 +346,25 @@ void ARelayState::Tick(float Dt)
                     NewRound();
                     break;
                 }
+                // After the movement sample, put each player on a separate Pulse pickup.
+                if (TestStep==1 && Phase==Live && Clock>Until-Minutes*60+2.55f)
+                {
+                    if (auto* Host=Cast<ARunner>(GetWorld()->GetFirstPlayerController()->GetPawn()))
+                    {
+                        for (auto* Pilot : {Host,Other})
+                        {
+                            const int Index=Items().IndexOfByPredicate([&](const Spot& Item)
+                                { return Item.Kind==Rapid && (Item.Floor.X<0)==(Pilot==Host); });
+                            if (Index==INDEX_NONE) continue;
+                            Pilot->GetCharacterMovement()->StopMovementImmediately();
+                            Pilot->SetActorLocation(Items()[Index].Floor+FVector(0,0,94));
+                            Pilot->Pickup();
+                        }
+                        UE_LOG(LogTemp,Display,TEXT("RR NETWORK HOST pickup=%d kept=%d hint=%d"),
+                            Host->Cells,int(Host->Kit==Eagle),int(Host->PickupLabel().Contains(TEXT("[4]"))));
+                    }
+                    TestStep++;
+                }
                 if (!Other->GetCharacterMovement()->IsFalling()) continue;
                 if (Elapsed>TestTime)
                 {
@@ -401,8 +420,17 @@ void ARelayState::Tick(float Dt)
                     PC->InputKey(FInputKeyEventArgs::CreateSimulated(Key,IE_Released,0.f));
                 TestStep++;
             }
+            if (P && TestStep==11 && Playing>3.25)
+            {
+                UE_LOG(LogTemp,Display,TEXT("RR NETWORK CLIENT pickup=%d kept=%d hint=%d"),
+                    P->Cells,int(P->Kit==Eagle),int(P->PickupLabel().Contains(TEXT("[4]"))));
+                PC->InputKey(FInputKeyEventArgs::CreateSimulated(EKeys::Four,IE_Pressed,1.f));
+                PC->InputKey(FInputKeyEventArgs::CreateSimulated(EKeys::Four,IE_Released,0.f));
+                TestStep++;
+            }
             if ((TestStep && Playing>4) || Elapsed>15)
             {
+                if (P) UE_LOG(LogTemp,Display,TEXT("RR NETWORK CLIENT switched=%d"),int(P->Kit==Pulse));
                 UE_LOG(LogTemp,Display,TEXT("RR NETWORK CLIENT phase=%d rule=%d arena=%d pilots=%d items=%d pawn=%s"),Phase,Rule,Built,Roster().Num(),BackAt.Num(),P ? *P->Alias : TEXT("missing"));
                 FPlatformMisc::RequestExit(false);
             }

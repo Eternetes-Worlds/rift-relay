@@ -77,7 +77,7 @@ void ARelayHUD::MenuPanel(ARelayPC* PC)
         DrawTexture(Logo,X*ScaleUI,Y*ScaleUI,480*ScaleUI,150*ScaleUI,0,.222f,1,.556f);
     else Label(TEXT("RIFT  /  RELAY"),X+26,Y+32,54,White);
     Box(X,Y+148,480,1,Fade(Ice,.45f));
-    Label(TEXT("V E R S U S    /    05"),X+16,Y+153,16,Ice);
+    Label(TEXT("V E R S U S    /    06"),X+16,Y+153,16,Ice);
     Label(PC->GetNetMode()==NM_Standalone ? TEXT("ЛОКАЛЬНЫЙ МАТЧ") : PC->HasAuthority()?TEXT("LAN    /    СЕРВЕР"):TEXT("LAN    /    ИГРОК"),X+463,Y+153,15,Pale,1);
     const bool Full=GetWorld()->GetGameViewport() && GetWorld()->GetGameViewport()->IsFullScreenViewport();
     const FString Captions[]={TEXT("Режим"),TEXT("Арена"),TEXT("Герой"),TEXT("Боты"),Survival(PC->Rule)?TEXT("Побед до конца"):TEXT("Фраги до победы"),
@@ -272,8 +272,9 @@ void ARelayHUD::Overlay(ARelayState* S, ARunner* P)
         }
         if (P->MessageUntil>Time)
         {
-            Box(X-165,Y+68,330,30,Fade(Night,.83f));
-            Label(P->Message,X,Y+71,19,Mint,.5f);
+            const float Half=P->HintKit==INDEX_NONE ? 165.f : 207.f;
+            Box(X-Half,Y+68,Half*2,30,Fade(Night,.83f));
+            Label(P->PickupLabel(),X,Y+71,19,Mint,.5f);
         }
     }
     Box(30,H-117,265,87,Fade(Night,.94f));

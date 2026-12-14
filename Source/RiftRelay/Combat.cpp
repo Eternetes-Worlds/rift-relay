@@ -92,17 +92,14 @@ void ARunner::Pickup()
             case Rapid:
                 if (Cells>=120) continue;
                 Cells=FMath::Min(120,Cells+60);
-                if (Kit==Eagle || Kit==Blade) Kit=Pulse;
                 break;
             case Burst:
                 if (Shards >= 24) continue;
                 Shards = FMath::Min(24, Shards + 12);
-                if (Kit == Pulse) Kit = Fan;
                 break;
             case Nova:
                 if (Orbs >= 16) continue;
                 Orbs = FMath::Min(16, Orbs + 8);
-                Kit = Orb;
                 break;
             case Core:
                 if (Charge>=100 || Clock<UltEnd) continue;
@@ -508,9 +505,21 @@ void ARunner::Effect_Implementation(FVector_NetQuantize From, FVector_NetQuantiz
     if (auto* S=GetWorld()->GetGameState<ARelayState>()) S->AddVisual(From,To,FX);
 }
 
+FString ARunner::PickupLabel() const
+{
+    if (HintKit!=INDEX_NONE && HintKit!=Kit)
+    {
+        for (int i=0; i<SlotCount; ++i)
+            if (Slots[i]==HintKit)
+                return FString::Printf(TEXT("%s   •   Нажми [%d], чтобы выбрать"),KitName(HintKit),i+1);
+    }
+    return Message;
+}
+
 void ARunner::NotifyPilot_Implementation(int32 Kind, int32 Value)
 {
     const auto Clock = GetWorld()->GetTimeSeconds();
+    HintKit=INDEX_NONE;
     if (Kind==4)
     {
         Message=TEXT("НАВЕДИТЕСЬ НА ДРУГОГО ГЕРОЯ");
@@ -522,6 +531,8 @@ void ARunner::NotifyPilot_Implementation(int32 Kind, int32 Value)
         Relay::Sound(GetWorld(),Kind==2 ? PickupCue+Value : 7,GetActorLocation(),true);
         if (Kind==2 && Value==Pad) return;
         Message = Kind == 2 ? FString(Names[FMath::Clamp(Value,0,int(Rapid))]) : FString(TEXT("ВЫБРАН  /  ")) + Relay::Hero(Value);
-        MessageUntil = Clock + 1.2;
+        if (Kind==2)
+            HintKit=Value==Rapid ? Pulse : Value==Burst ? Fan : Value==Nova ? Orb : INDEX_NONE;
+        MessageUntil = Clock + (HintKit==INDEX_NONE ? 1.2f : 2.4f);
     }
 }

@@ -496,6 +496,8 @@ void ARunner::Reverse() { ScrollKit(-1); }
 void ARunner::OtherPower() { if (Active()) Alternative(); }
 void ARunner::ResetControls_Implementation()
 {
+    MessageUntil=-1;
+    HintKit=INDEX_NONE;
     JumpBufferedUntil=-1;
     Release();
     if (auto* C = Cast<ARelayPC>(Controller)) C->FlushPressedKeys();
@@ -718,6 +720,7 @@ void ARunner::Tick(float Dt)
         if (PowerMode && S->Now()>=UltEnd) ClearPower();
     }
     if (!Active()) return;
+    if (Kit==HintKit) HintKit=INDEX_NONE;
     if (IsLocallyControlled() && (Hopping || JumpBufferedUntil>=GetWorld()->GetTimeSeconds()) &&
         GetCharacterMovement()->IsMovingOnGround())
     {
