@@ -16,19 +16,16 @@ using namespace Relay;
 void ARelayState::TestTick()
 {
     if (GetNetMode() != NM_Standalone) { bTest = false; return; }
+    const auto TurnView=[&](double Rate)
+    {
+        auto* Controller=GetWorld()->GetFirstPlayerController();
+        Controller->SetControlRotation(Controller->GetControlRotation()+FRotator(0,Rate*GetWorld()->GetDeltaSeconds(),0));
+    };
     if (Now() < TestTime)
     {
-        if (TestStep==68)
-        {
-            auto* Controller=GetWorld()->GetFirstPlayerController();
-            Controller->SetControlRotation(Controller->GetControlRotation()+FRotator(0,100.*GetWorld()->GetDeltaSeconds(),0));
-        }
-        if (TestStep==15 || TestStep==16)
-        {
-            auto* Controller=GetWorld()->GetFirstPlayerController();
-            const double Turn=TestStep==15 ? 44. : -44.;
-            Controller->SetControlRotation(Controller->GetControlRotation()+FRotator(0,Turn*GetWorld()->GetDeltaSeconds(),0));
-        }
+        if (TestStep==15 || TestStep==16) TurnView(TestStep==15 ? 44. : -44.);
+        if (TestStep==68) TurnView(100.);
+        if (TestStep>=72 && TestStep<=74) TurnView(TestStep==72 ? 350. : -350.);
         return;
     }
     auto* GM = GetWorld()->GetAuthGameMode<ARelayMode>();
@@ -428,7 +425,11 @@ void ARelayState::TestTick()
             {
                 FVector Normal(RunSpeed,0,0),V=Normal,Wrong=Normal,Flick=Normal;
                 FVector Running=Normal,StationaryView=Normal;
-                double Yaw=0, GroundYaw=0, Travel=0;
+                FStrafe Rhythm, GroundRhythm;
+                Rhythm.Advance(-1.,.10,false);
+                Rhythm.Advance(0.,.10,false);
+                Expect(Rhythm.Advance(1.,1./FPS,false)==0.,TEXT("fresh turn after coasting pays no switch penalty"));
+                double Yaw=0, GroundYaw=0, Travel=0, Peak=0;
                 for (int n=0; n<FPS*5; ++n)
                 {
                     // Use equal left/right durations even at 30 FPS (7.5 frames per quarter).
@@ -437,12 +438,15 @@ void ARelayState::TestTick()
                     const auto Wish=FRotator(0,Yaw+Sign*90,0).Vector();
                     GroundYaw+=Sign*100./FPS;
                     const auto Side=FRotator(0,GroundYaw+Sign*90,0).Vector();
-                    Running=MoveFlat(Running,Side,GroundYaw,Sign*100.,1./FPS,RunSpeed,true);
-                    StationaryView=MoveFlat(StationaryView,FVector::RightVector*Sign,0,0,1./FPS,RunSpeed,true);
-                    Normal=MoveFlat(Normal,FVector::RightVector*Sign,0,0,1./FPS,RunSpeed,false);
-                    Wrong=MoveFlat(Wrong,Wish,Yaw,-Sign*57.,1./FPS,RunSpeed,false);
-                    Flick=MoveFlat(Flick,Wish,Yaw,Sign*480.,1./FPS,RunSpeed,false);
-                    V=MoveFlat(V,Wish,Yaw,Sign*57.,1./FPS,RunSpeed,false);
+                    const double Brake=Rhythm.Advance(Sign,1./FPS,false);
+                    const double GroundBrake=GroundRhythm.Advance(Sign,1./FPS,true);
+                    Running=MoveFlat(Running,Side,GroundYaw,Sign*100.,1./FPS,RunSpeed,true,GroundBrake);
+                    StationaryView=MoveFlat(StationaryView,FVector::RightVector*Sign,0,0,1./FPS,RunSpeed,true,GroundBrake);
+                    Normal=MoveFlat(Normal,FVector::RightVector*Sign,0,0,1./FPS,RunSpeed,false,Brake);
+                    Wrong=MoveFlat(Wrong,Wish,Yaw,-Sign*57.,1./FPS,RunSpeed,false,Brake);
+                    Flick=MoveFlat(Flick,Wish,Yaw,Sign*480.,1./FPS,RunSpeed,false,Brake);
+                    V=MoveFlat(V,Wish,Yaw,Sign*57.,1./FPS,RunSpeed,false,Brake);
+                    Peak=FMath::Max(Peak,V.Size2D());
                     if (n<FPS) Travel+=V.X/FPS;
                 }
                 UE_LOG(LogTemp,Display,TEXT("RR CONTROL fps=%d ground=%.1f keys=%.1f wrong=%.1f flick=%.1f"),
@@ -469,10 +473,49 @@ void ARelayState::TestTick()
                     Expect(MoveFlat(Back,FVector::ZeroVector,0,0,.2,BladeSpeed,false).Equals(Back),
                         TEXT("release keeps partial air correction"));
                 }
-                Expect(FMath::IsNearlyEqual(V.Size2D(),StrafeLimit,.1),TEXT("coordinated cap across frame rates"));
+                Expect(FMath::IsNearlyEqual(Peak,StrafeLimit,.1),TEXT("coordinated cap across frame rates"));
+                Expect(V.Size2D()>.97*Peak,TEXT("slow sweeps retain speed through the switch"));
                 Expect(FMath::IsNearlyEqual(Normal.Size2D(),RunSpeed,.1) && FMath::IsNearlyEqual(Wrong.Size2D(),RunSpeed,.1)
                     && FMath::IsNearlyEqual(Flick.Size2D(),RunSpeed,.1),TEXT("no bonus for fixed view, wrong turn or flick"));
                 Expect(Travel>RunSpeed*1.12,TEXT("coordinated hop covers more forward distance"));
+                for (double Sign : {-1.,1.})
+                {
+                    FVector Nudge(RunSpeed,0,0);
+                    for (int i=0;i<FPS/10;++i)
+                        Nudge=MoveFlat(Nudge,Sign*Right,0,0,1./FPS,RunSpeed,false);
+                    Expect(Nudge.Y*Sign>RunSpeed*.325 && FMath::IsNearlyEqual(Nudge.Size(),RunSpeed,.1),
+                        TEXT("100 ms lateral tap redirects without extra speed"));
+                    for (bool Ground : {false,true})
+                    {
+                        FStrafe Switch;
+                        Switch.Advance(-Sign,.15,Ground);
+                        Switch.Advance(0,.02,Ground);
+                        const double Entry=BladeSpeed*(Ground ? 1.14 : 1.28);
+                        FVector Motion(Entry,0,0);
+                        double Angle=Ground ? 0. : -35.*Sign;
+                        // Sample at the same instants even if a frame crosses a boundary.
+                        auto SweepFor=[&](double Duration)
+                        {
+                            while (Duration>SMALL_NUMBER)
+                            {
+                                const double Dt=FMath::Min(1./FPS,Duration);
+                                Angle+=Sign*350.*Dt;
+                                Motion=MoveFlat(Motion,FRotator(0,Angle+Sign*90,0).Vector(),Angle,Sign*350.,
+                                    Dt,BladeSpeed,Ground,Switch.Advance(Sign,Dt,Ground));
+                                Duration-=Dt;
+                            }
+                        };
+                        SweepFor(Ground ? .077 : .055);
+                        const double Low=Motion.Size2D();
+                        SweepFor(Ground ? .076 : .134);
+                        const double Loss=1.-Low/Entry, Recovery=Motion.Size2D()/Low-1.;
+                        Expect(FMath::Abs(Loss-(Ground ? .095 : .05))<.012 &&
+                            FMath::Abs(Recovery-(Ground ? .098 : .072))<.015 && Motion.Y*Sign>0,
+                            TEXT("fast strafe changes direction, dips and recovers"));
+                        if (Sign>0) UE_LOG(LogTemp,Display,TEXT("RR CONTROL fps=%d ground=%d loss=%.3f recovery=%.3f"),
+                            FPS,int(Ground),Loss,Recovery);
+                    }
+                }
                 UE_LOG(LogTemp,Display,TEXT("RR CONTROL fps=%d strafe_dist=%.1f run_dist=%.1f"),FPS,Travel,RunSpeed);
             }
             TestTime=Now()+.22f;
@@ -761,6 +804,58 @@ void ARelayState::TestTick()
                 TEXT("W+D with smooth yaw accelerates on level ground"));
             Key(EKeys::D,false);
             Key(EKeys::W,false);
+            GM->BeginMatch(DM,3,50,5,0,0);
+            SetPhase(Live,300);
+            BackAt.Init(Now()+60,Items().Num());
+            PC->SetControlRotation(FRotator::ZeroRotator);
+            TestTime=Now()+.12f;
+            break;
+        }
+        case 69:
+            A->First();
+            Key(EKeys::W,true);
+            TestTime=Now()+.35f;
+            break;
+        case 70:
+            Key(EKeys::SpaceBar,true);
+            TestTime=Now()+.09f;
+            break;
+        case 71:
+            Key(EKeys::W,false);
+            Key(EKeys::D,true);
+            TurnView(350.);
+            TestTime=Now()+.16f;
+            break;
+        case 72:
+            StrafeEntry=A->GetVelocity().Size2D();
+            Expect(A->GetCharacterMovement()->IsFalling() && StrafeEntry>BladeSpeed*1.04 &&
+                A->GetVelocity().Y>BladeSpeed*.2,TEXT("fast right sweep builds speed in flight"));
+            Key(EKeys::D,false);
+            Key(EKeys::A,true);
+            TurnView(-350.);
+            TestTime=Now()+.055f;
+            break;
+        case 73:
+            StrafeLow=A->GetVelocity().Size2D();
+            TurnView(-350.);
+            TestTime=Now()+.16f;
+            break;
+        case 74:
+            StrafeExit=A->GetVelocity().Size2D();
+            UE_LOG(LogTemp,Display,TEXT("RR CONTROL fast switch entry=%.1f low=%.1f exit=%.1f vy=%.1f"),
+                StrafeEntry,StrafeLow,StrafeExit,A->GetVelocity().Y);
+            Expect(StrafeLow<StrafeEntry*.98 && StrafeLow>StrafeEntry*.92 && StrafeExit>StrafeLow*1.04 &&
+                A->GetVelocity().Y<0,TEXT("coordinated switch loses then regains speed in flight"));
+            Key(EKeys::A,false);
+            TestTime=Now()+.70f;
+            break;
+        case 75:
+        {
+            UE_LOG(LogTemp,Display,TEXT("RR CONTROL next hop speed=%.1f vz=%.1f"),
+                A->GetVelocity().Size2D(),A->GetVelocity().Z);
+            Expect(A->GetVelocity().Z>100 && FMath::IsNearlyEqual(A->GetVelocity().Size2D(),StrafeExit,2.),
+                TEXT("next hop carries exit speed without another turn"));
+            Key(EKeys::SpaceBar,false);
             UE_LOG(LogTemp, Display, TEXT("RR TEST COMPLETE"));
             bTest = false;
             FPlatformMisc::RequestExit(false);

@@ -27,7 +27,15 @@ namespace Relay
     constexpr double EagleNear = 800., EagleFar = 3200.;
     constexpr float BloomRecovery = 12.f, MaxBloom = 8.f;
     int EagleDamage(double Distance, bool Head);
-    FVector MoveFlat(FVector Flat, FVector Wish, double ViewYaw, double TurnRate, double Dt, double Run, bool Ground);
+    // Input history is advanced once per movement update, not per physics substep.
+    struct FStrafe
+    {
+        int Direction = 0;
+        double Idle = 0., BrakeLeft = 0.;
+        double Advance(double Lateral, double Dt, bool Ground);
+    };
+    FVector MoveFlat(FVector Flat, FVector Wish, double ViewYaw, double TurnRate, double Dt, double Run,
+        bool Ground, double BrakeFraction = 0.);
     constexpr double RunSpeed = 920., BladeSpeed = 1300., StrafeLimit = 1890.;
     inline double BaseSpeed(int KitId) { return KitId==Blade ? BladeSpeed : RunSpeed; }
     inline uint32 HealthTint(int HP) { return HP>66 ? 0x4aff79 : HP>=25 ? 0xffdc27 : 0xff3f36; }
@@ -135,6 +143,7 @@ public:
     bool bAuto = false;
     float TestTime = 0;
     double HopStartX = 0, StraightDistance = 0;
+    double StrafeEntry = 0, StrafeLow = 0, StrafeExit = 0;
     int TurnIndex = -1;
     int TestStep = 0;
 };
@@ -167,6 +176,7 @@ class URelayMovement : public UCharacterMovementComponent
 {
     GENERATED_BODY()
 public:
+    virtual FNetworkPredictionData_Client* GetPredictionData_Client() const override;
     virtual void UpdateCharacterStateBeforeMovement(float Dt) override;
     virtual bool CanDelaySendingMove(const FSavedMovePtr& NewMove) override;
     virtual bool DoJump(bool bReplayingMoves, float DeltaTime) override;
@@ -175,6 +185,9 @@ public:
     virtual void SetPostLandedPhysics(const FHitResult& Hit) override;
     virtual void CalcVelocity(float Dt, float Friction, bool bFluid, float Braking) override;
 private:
+    friend class FRelaySavedMove;
+    Relay::FStrafe Strafe;
+    double BrakeFraction = 0.;
     double TurnRate = 0;
     bool LandedThisMove = false;
     bool TouchedLip = false;

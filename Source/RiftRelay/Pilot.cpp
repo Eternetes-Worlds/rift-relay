@@ -184,6 +184,59 @@ void ARelayPC::UpdateRotation(float DeltaTime)
     if (!Menu()) Super::UpdateRotation(DeltaTime);
 }
 
+double Relay::FStrafe::Advance(double Lateral, double Dt, bool Ground)
+{
+    if (Dt<=SMALL_NUMBER) return 0.;
+    if (FMath::Abs(Lateral)>.45)
+    {
+        const int Next=Lateral>0 ? 1 : -1;
+        if (Direction && Direction!=Next) BrakeLeft=Ground ? .077 : .055;
+        Direction=Next;
+        Idle=0.;
+    }
+    else
+    {
+        // Allow a short gap between lifting one key and pressing the other.
+        Idle+=Dt;
+        if (Idle>.070) Direction=0;
+    }
+    const double Braking=FMath::Min(BrakeLeft,Dt);
+    BrakeLeft-=Braking;
+    return Braking/Dt;
+}
+
+// Both peers infer a switch from movement input. Rewind the short history
+// before replaying a client move without sending a client-supplied boost.
+class FRelaySavedMove final : public FSavedMove_Character
+{
+    Relay::FStrafe Before;
+public:
+    void SetMoveFor(ACharacter* C, float Dt, const FVector& Input, FNetworkPredictionData_Client_Character& Data) override
+    {
+        FSavedMove_Character::SetMoveFor(C,Dt,Input,Data);
+        Before=CastChecked<URelayMovement>(C->GetCharacterMovement())->Strafe;
+    }
+    void PrepMoveFor(ACharacter* C) override
+    {
+        FSavedMove_Character::PrepMoveFor(C);
+        CastChecked<URelayMovement>(C->GetCharacterMovement())->Strafe=Before;
+    }
+};
+
+class FRelayPrediction final : public FNetworkPredictionData_Client_Character
+{
+public:
+    using FNetworkPredictionData_Client_Character::FNetworkPredictionData_Client_Character;
+    FSavedMovePtr AllocateNewMove() override { return FSavedMovePtr(new FRelaySavedMove()); }
+};
+
+FNetworkPredictionData_Client* URelayMovement::GetPredictionData_Client() const
+{
+    if (!ClientPredictionData)
+        const_cast<URelayMovement*>(this)->ClientPredictionData=new FRelayPrediction(*this);
+    return ClientPredictionData;
+}
+
 void URelayMovement::UpdateCharacterStateBeforeMovement(float Dt)
 {
     Super::UpdateCharacterStateBeforeMovement(Dt);
@@ -192,12 +245,15 @@ void URelayMovement::UpdateCharacterStateBeforeMovement(float Dt)
     // The autonomous client and server both receive the view rotation with the move.
     TurnRate = Dt > SMALL_NUMBER && CharacterOwner ?
         FMath::FindDeltaAngleDegrees(GetLastUpdateRotation().Yaw,CharacterOwner->GetActorRotation().Yaw)/Dt : 0.;
+    const double Lateral=CharacterOwner ? (Acceleration.GetSafeNormal2D() | CharacterOwner->GetActorRightVector()) : 0.;
+    BrakeFraction=Strafe.Advance(Lateral,Dt,IsMovingOnGround());
 }
 
 bool URelayMovement::CanDelaySendingMove(const FSavedMovePtr& NewMove)
 {
     // Do not merge away a turn or a landing boundary during client prediction.
-    return !IsFalling() && !LandedThisMove && FMath::Abs(TurnRate)<4. && Super::CanDelaySendingMove(NewMove);
+    return !IsFalling() && !LandedThisMove && !Strafe.Direction && FMath::Abs(TurnRate)<4. &&
+        Super::CanDelaySendingMove(NewMove);
 }
 
 void URelayMovement::SetPostLandedPhysics(const FHitResult& Hit)
@@ -311,47 +367,61 @@ void URelayMovement::HandleImpact(const FHitResult& Hit,float TimeSlice,const FV
     Step.RevertMove();
 }
 
-// Input can brake or redirect the jump even with a stationary view. Only a
-// matching lateral key and a smooth turn earn extra horizontal speed.
-FVector Relay::MoveFlat(FVector Flat, FVector Wish, double ViewYaw, double TurnRate, double Dt, double Run, bool Ground)
+// Changes of direction trade a little excess speed for steering, then
+// rebuild it while the player turns with the strafe. Rates are degrees/s.
+FVector Relay::MoveFlat(FVector Flat, FVector Wish, double ViewYaw, double TurnRate, double Dt, double Run,
+    bool Ground, double BrakeFraction)
 {
     const double Speed=Flat.Size2D();
     if (Wish.IsNearlyZero())
         return Ground ? Flat.GetSafeNormal2D()*FMath::Max(0.,Speed-14600.*Dt) : Flat;
+
     const FVector Forward=FRotator(0,ViewYaw,0).Vector();
     const double Side=Forward.X*Wish.Y-Forward.Y*Wish.X;
     const double Along=Wish|Forward;
-    const double Rate=FMath::Abs(Side)>.45 && Along>-.35 ? TurnRate*FMath::Sign(Side) : 0.;
-    const double Sweep=FMath::Clamp(Rate-4.,0.,96.)*(1.-FMath::SmoothStep(135.,300.,Rate));
+    const bool Lateral=FMath::Abs(Side)>.45;
+    const double Rate=Lateral && Along>-.35 ? TurnRate*FMath::Sign(Side) : 0.;
+    // Sustained, coordinated sweeps around 350 degrees/s are common in play.
+    // Fade out isolated snaps above this range, not normal fast turns.
+    const double Sweep=FMath::Clamp((Rate-4.)/96.,0.,1.)*(1.-FMath::SmoothStep(420.,480.,Rate));
+    const double Heading=Flat.Rotation().Yaw;
+    const double Lead=FMath::FindDeltaAngleDegrees(Heading,ViewYaw)*FMath::Sign(Side);
+    const double Drive=FMath::Sqrt(Sweep)*(1.-FMath::SmoothStep(36.,68.,Lead));
     const double Projection=Flat|Wish;
+    const double Brake=Dt*BrakeFraction;
+    const double Transfer=FMath::Lerp(.25,1.,FMath::SmoothStep(50.,300.,Rate));
+    // At full effort lose about 5% over 55 ms in air or 9.5% over 77 ms
+    // on the ground. Only the excess above running pace can be spent here.
+    const double Carry=FMath::Max(Run,Speed*FMath::Exp(-(Ground ? 1.30 : .93)*Brake*Transfer));
     const auto SteerTowards=[&](double DegreesPerSecond,double NewSpeed)
     {
-        const double Delta=FMath::FindDeltaAngleDegrees(Flat.Rotation().Yaw,Wish.Rotation().Yaw);
-        const double Arc=FMath::Clamp(Delta,-DegreesPerSecond*Dt,DegreesPerSecond*Dt);
-        return Flat.RotateAngleAxis(Arc,FVector::UpVector)*(NewSpeed/Speed);
+        const double Delta=FMath::FindDeltaAngleDegrees(Heading,Wish.Rotation().Yaw);
+        const double Arc=DegreesPerSecond*(Dt-.3*Brake*Sweep);
+        return Flat.RotateAngleAxis(FMath::Clamp(Delta,-Arc,Arc),FVector::UpVector)*(NewSpeed/Speed);
     };
     if (Ground)
     {
-        // Push off over several frames. Preserve momentum between alternating
-        // sweeps, then bleed the excess when the mouse stops or turns away.
-        const double Limit=Run*(1.+.32*Sweep/96.);
-        const double Target=Speed>Limit ? FMath::Max(Limit,Speed-Run*Dt*1.35) :
-            FMath::Min(Limit,FMath::Max(Run,Speed+Run*Sweep*.018*Dt));
+        const double Limit=Run*(1.+.32*Drive);
+        const double Target=Carry>Limit ? FMath::Max(Limit,Carry-Run*Dt*1.35) :
+            FMath::Min(Limit,Carry+Run*1.35*Drive*(Dt-Brake));
         if (Speed<Run-1. || Projection<-.7*Speed)
             return Flat+(Wish*Target-Flat).GetClampedToMaxSize(Run*8.*Dt);
-        const double Steer=FMath::Lerp(460.,165.,FMath::Min(1.,Sweep/25.));
-        return SteerTowards(Steer,Target);
+        const double Turn=FMath::Clamp(.88*Rate,150.,360.);
+        return SteerTowards(FMath::Lerp(460.,Turn,FMath::Min(1.,Sweep*4.)),Target);
     }
 
-    // Opposing input cancels the existing component before building speed
-    // in the other direction. Rotating 180 degrees would invent a sideways arc.
-    // At full blade speed the zero crossing takes about 0.35 seconds.
-    const double Push=3680.*Dt;
-    if (Speed<Run*.65 || Projection<-.70*Speed)
+    // True reversals brake through zero. A short lateral correction instead
+    // redirects momentum immediately, even when the player holds the view still.
+    const double Push=(Lateral ? 4050. : 3680.)*Dt;
+    if (Speed<Run*.65 || Projection<-.84*Speed)
         return Flat+(Wish*Run-Flat).GetClampedToMaxSize(Push);
-    const double Cruise=Speed<Run ? FMath::Min(Run,Speed+Push) : Speed;
-    const double Gain=FMath::Min(8.8*Sweep*Dt,FMath::Max(0.,StrafeLimit-Cruise));
-    const double Steer=Sweep>0 ? (Along>.45 ? 64. : 92.) : 146.;
+    const double Cruise=Speed<Run ? FMath::Min(Run,Speed+Push) : Carry;
+    const double Thrust=Run*FMath::Lerp(1.16,.64,FMath::SmoothStep(1.,1.28,Speed/Run));
+    const double Gain=FMath::Min(Thrust*Drive*(Dt-Brake),FMath::Max(0.,StrafeLimit-Cruise));
+    // Above base pace, keep lateral acceleration close to 40.5 m/s^2.
+    const double FastTurn=FMath::Clamp(FMath::RadiansToDegrees(4050./Speed),136.,172.);
+    const double Turn=FMath::Lerp(136.,FastTurn,FMath::SmoothStep(60.,300.,Rate));
+    const double Steer=FMath::Lerp(Lateral ? 202. : 158.,Turn,FMath::Min(1.,Sweep*4.));
     return SteerTowards(Steer,Cruise+Gain);
 }
 
@@ -369,7 +439,7 @@ void URelayMovement::CalcVelocity(float Dt, float Friction, bool bFluid, float B
     FVector Flat(Velocity.X,Velocity.Y,0);
     if (Duck) Flat=Flat.GetClampedToMaxSize(Run);
     Flat=MoveFlat(Flat,Acceleration.GetSafeNormal2D(),CharacterOwner->GetActorRotation().Yaw,
-        Duck ? 0. : TurnRate,Dt,Run,IsMovingOnGround());
+        Duck ? 0. : TurnRate,Dt,Run,IsMovingOnGround(),BrakeFraction);
     Velocity.X=Flat.X;
     Velocity.Y=Flat.Y;
 }

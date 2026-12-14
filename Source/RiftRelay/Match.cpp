@@ -420,7 +420,7 @@ void ARelayState::Tick(float Dt)
             }
             if (P && TestStep>=3 && TestStep<=10 && Playing<=2.05)
             {
-                const double Turn=TestStep%2 ? 52. : -52.;
+                const double Turn=TestStep%2 ? 350. : -350.;
                 PC->SetControlRotation(PC->GetControlRotation()+FRotator(0,Turn*Dt,0));
             }
             if (P && TestStep==10 && Playing>2.05)
