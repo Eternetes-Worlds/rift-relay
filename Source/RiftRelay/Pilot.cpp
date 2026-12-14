@@ -45,6 +45,7 @@ void ARelayPC::FlushPressedKeys()
     if (auto* P = Cast<ARunner>(GetPawn()))
     {
         P->ConsumeMovementInputVector();
+        P->UnCrouch();
         P->JumpBufferedUntil=-1;
         P->Release();
         if (IsLocalController() && P->HasActorBegunPlay()) P->Trigger(false,true);
@@ -165,6 +166,8 @@ void ARelayPC::PlayerTick(float Delta)
     if (Press(EKeys::LeftBracket)) Sens = FMath::Max(.2f,Sens-.1f);
     if (Press(EKeys::RightBracket)) Sens = FMath::Min(4.f,Sens+.1f);
     if (!P->Active()) return;
+    if (IsInputKeyDown(EKeys::LeftControl) || IsInputKeyDown(EKeys::RightControl)) P->Crouch();
+    else P->UnCrouch();
     // When the keys briefly overlap during a strafe, steer towards the newer
     // press. Releasing both always clears the input, including after focus loss.
     const float F = int(IsInputKeyDown(EKeys::W))-int(IsInputKeyDown(EKeys::S));
@@ -194,7 +197,7 @@ void URelayMovement::UpdateCharacterStateBeforeMovement(float Dt)
 bool URelayMovement::CanDelaySendingMove(const FSavedMovePtr& NewMove)
 {
     // Do not merge away a turn or a landing boundary during client prediction.
-    return !IsFalling() && !LandedThisMove && Super::CanDelaySendingMove(NewMove);
+    return !IsFalling() && !LandedThisMove && FMath::Abs(TurnRate)<4. && Super::CanDelaySendingMove(NewMove);
 }
 
 void URelayMovement::SetPostLandedPhysics(const FHitResult& Hit)
@@ -233,24 +236,59 @@ bool URelayMovement::DoJump(bool bReplayingMoves, float DeltaTime)
     return true;
 }
 
-// Near the apex allow a shallow, walkable rim to catch the feet. This is a
-// swept step onto real support, with no second jump off a plain vertical wall.
+namespace
+{
+    constexpr double EdgeLift=60.; // cm/s added to the initial ascent
+}
+
+void URelayMovement::PhysFalling(float Dt, int32 Iterations)
+{
+    // Apply after UE has replaced velocity with the slide along the wall.
+    // The flag is local to this physics step, including during network replay.
+    TouchedLip=false;
+    Super::PhysFalling(Dt,Iterations);
+    if (TouchedLip && IsFalling() && Velocity.Z>0.) Velocity.Z+=EdgeLift;
+}
+
 void URelayMovement::HandleImpact(const FHitResult& Hit,float TimeSlice,const FVector& MoveDelta)
 {
     Super::HandleImpact(Hit,TimeSlice,MoveDelta);
     if (!HasValidData() || !IsFalling() || Hit.bStartPenetrating ||
         !Hit.GetComponent() || Hit.GetComponent()->GetCollisionObjectType()!=ECC_WorldStatic ||
-        Velocity.Z>300 || Velocity.Z< -240 || Hit.ImpactNormal.Z<-.05) return;
-    const FVector Dir=Acceleration.GetSafeNormal2D();
-    if (Dir.IsNearlyZero() || (Dir | Hit.Normal)>-.22) return;
+        Velocity.Z< -240 || Hit.ImpactNormal.Z<-.05) return;
     const auto* Capsule=CharacterOwner->GetCapsuleComponent();
     const double Half=Capsule->GetScaledCapsuleHalfHeight();
     const double Radius=Capsule->GetScaledCapsuleRadius();
     const FVector At=UpdatedComponent->GetComponentLocation();
     const FVector Foot=At-FVector(0,0,Half);
-    const FVector Probe=Foot+Dir*(Radius+5);
     FCollisionQueryParams Query(SCENE_QUERY_STAT(RelayRim),false,CharacterOwner);
     FHitResult Rim;
+    if (Velocity.Z>300)
+    {
+        // Glance along a reachable edge just after takeoff. Require both the
+        // lower floor and a walkable top, excluding tall walls and head-on hits.
+        const FVector Normal=Hit.ImpactNormal.GetSafeNormal2D();
+        const double Into=-(Normal | Velocity.GetSafeNormal2D());
+        if (TouchedLip || Velocity.Z<.72*JumpZVelocity || Into<.18 || Into>.84 ||
+            Velocity.Size2D()<680 || FMath::Abs(Hit.ImpactNormal.Z)>.15) return;
+        FHitResult Ground;
+        if (!GetWorld()->LineTraceSingleByChannel(Ground,Foot+FVector(0,0,8),Foot-FVector(0,0,105),
+            ECC_WorldStatic,Query) || !IsWalkable(Ground)) return;
+        const double Height=Foot.Z-Ground.ImpactPoint.Z;
+        const double TwiceG=-2.*GetGravityZ();
+        // Reject an already boosted trajectory (including an uphill takeoff).
+        if (TwiceG<=0. || Height+(FMath::Square(Velocity.Z)-FMath::Square(double(JumpZVelocity)))/TwiceG>7.) return;
+        const FVector Edge(Hit.ImpactPoint.X,Hit.ImpactPoint.Y,Ground.ImpactPoint.Z);
+        const FVector Inside=Edge-Normal*6.;
+        const double Reach=FMath::Square(double(JumpZVelocity)+EdgeLift)/TwiceG+15.;
+        TouchedLip=GetWorld()->LineTraceSingleByChannel(Rim,Inside+FVector(0,0,Reach),
+            Inside+FVector(0,0,Height+3),ECC_WorldStatic,Query) && IsWalkable(Rim);
+        return;
+    }
+    // A shallow rim near the apex can actually support the feet.
+    const FVector Dir=Acceleration.GetSafeNormal2D();
+    if (Dir.IsNearlyZero() || (Dir | Hit.Normal)>-.22) return;
+    const FVector Probe=Foot+Dir*(Radius+5);
     if (!GetWorld()->LineTraceSingleByChannel(Rim,Probe+FVector(0,0,53),Probe,ECC_WorldStatic,Query) ||
         !IsWalkable(Rim)) return;
     const double Rise=Rim.ImpactPoint.Z-Foot.Z;
@@ -273,8 +311,8 @@ void URelayMovement::HandleImpact(const FHitResult& Hit,float TimeSlice,const FV
     Step.RevertMove();
 }
 
-// Only the portion of a smooth yaw sweep aligned with lateral input adds
-// energy. Steering by itself rotates the velocity without passing through zero.
+// Input can brake or redirect the jump even with a stationary view. Only a
+// matching lateral key and a smooth turn earn extra horizontal speed.
 FVector Relay::MoveFlat(FVector Flat, FVector Wish, double ViewYaw, double TurnRate, double Dt, double Run, bool Ground)
 {
     const double Speed=Flat.Size2D();
@@ -283,29 +321,38 @@ FVector Relay::MoveFlat(FVector Flat, FVector Wish, double ViewYaw, double TurnR
     const FVector Forward=FRotator(0,ViewYaw,0).Vector();
     const double Side=Forward.X*Wish.Y-Forward.Y*Wish.X;
     const double Along=Wish|Forward;
-    const bool Strafe=FMath::Abs(Side)>.45 && Along>-.35;
-    const double Rate=Strafe ? TurnRate*FMath::Sign(Side) : 0.;
+    const double Rate=FMath::Abs(Side)>.45 && Along>-.35 ? TurnRate*FMath::Sign(Side) : 0.;
     const double Sweep=FMath::Clamp(Rate-4.,0.,96.)*(1.-FMath::SmoothStep(135.,300.,Rate));
+    const double Projection=Flat|Wish;
+    const auto SteerTowards=[&](double DegreesPerSecond,double NewSpeed)
+    {
+        const double Delta=FMath::FindDeltaAngleDegrees(Flat.Rotation().Yaw,Wish.Rotation().Yaw);
+        const double Arc=FMath::Clamp(Delta,-DegreesPerSecond*Dt,DegreesPerSecond*Dt);
+        return Flat.RotateAngleAxis(Arc,FVector::UpVector)*(NewSpeed/Speed);
+    };
     if (Ground)
     {
-        if (Speed<Run) return Wish*FMath::Min(Run,Speed+10800.*Dt);
-        if (Sweep>0)
-        {
-            const double Limit=Run*1.12;
-            return Wish*(Speed>Limit ? FMath::Max(Limit,Speed-3850.*Dt) :
-                FMath::Min(Limit,Speed+3.*Sweep*Dt));
-        }
-        return Wish*FMath::Max(Run,Speed-3850.*Dt);
+        // Push off over several frames. Preserve momentum between alternating
+        // sweeps, then bleed the excess when the mouse stops or turns away.
+        const double Limit=Run*(1.+.32*Sweep/96.);
+        const double Target=Speed>Limit ? FMath::Max(Limit,Speed-Run*Dt*1.35) :
+            FMath::Min(Limit,FMath::Max(Run,Speed+Run*Sweep*.018*Dt));
+        if (Speed<Run-1. || Projection<-.7*Speed)
+            return Flat+(Wish*Target-Flat).GetClampedToMaxSize(Run*8.*Dt);
+        const double Steer=FMath::Lerp(460.,165.,FMath::Min(1.,Sweep/25.));
+        return SteerTowards(Steer,Target);
     }
-    if (Speed<1.) return Wish*FMath::Min(Run,2950.*Dt);
-    const double Delta=FMath::FindDeltaAngleDegrees(Flat.Rotation().Yaw,Wish.Rotation().Yaw);
-    if (Along<-.45 && FMath::Abs(Delta)>100.)
-        return Flat+Wish*FMath::Min(3300.*Dt,Speed+Run);
-    const double Cruise=Speed<Run ? FMath::Min(Run,Speed+2950.*Dt) : Speed;
+
+    // Opposing input cancels the existing component before building speed
+    // in the other direction. Rotating 180 degrees would invent a sideways arc.
+    // At full blade speed the zero crossing takes about 0.35 seconds.
+    const double Push=3680.*Dt;
+    if (Speed<Run*.65 || Projection<-.70*Speed)
+        return Flat+(Wish*Run-Flat).GetClampedToMaxSize(Push);
+    const double Cruise=Speed<Run ? FMath::Min(Run,Speed+Push) : Speed;
     const double Gain=FMath::Min(8.8*Sweep*Dt,FMath::Max(0.,StrafeLimit-Cruise));
-    const double Steer=Strafe ? (Along>.45 ? 54. : 76.) : 158.;
-    const double Arc=FMath::Clamp(Delta,-Steer*Dt,Steer*Dt);
-    return Flat.RotateAngleAxis(Arc,FVector::UpVector)*((Cruise+Gain)/Speed);
+    const double Steer=Sweep>0 ? (Along>.45 ? 64. : 92.) : 146.;
+    return SteerTowards(Steer,Cruise+Gain);
 }
 
 void URelayMovement::CalcVelocity(float Dt, float Friction, bool bFluid, float Braking)
@@ -317,8 +364,12 @@ void URelayMovement::CalcVelocity(float Dt, float Friction, bool bFluid, float B
     }
     if (LandedThisMove && IsMovingOnGround()) return;
     const auto* Pilot=Cast<ARunner>(CharacterOwner);
-    const auto Flat=MoveFlat(FVector(Velocity.X,Velocity.Y,0),Acceleration.GetSafeNormal2D(),
-        CharacterOwner->GetActorRotation().Yaw,TurnRate,Dt,BaseSpeed(Pilot ? Pilot->Kit : Eagle),IsMovingOnGround());
+    const bool Duck=IsCrouching() && IsMovingOnGround();
+    const double Run=Duck ? MaxWalkSpeedCrouched : BaseSpeed(Pilot ? Pilot->Kit : Eagle);
+    FVector Flat(Velocity.X,Velocity.Y,0);
+    if (Duck) Flat=Flat.GetClampedToMaxSize(Run);
+    Flat=MoveFlat(Flat,Acceleration.GetSafeNormal2D(),CharacterOwner->GetActorRotation().Yaw,
+        Duck ? 0. : TurnRate,Dt,Run,IsMovingOnGround());
     Velocity.X=Flat.X;
     Velocity.Y=Flat.Y;
 }
@@ -337,6 +388,9 @@ ARunner::ARunner(const FObjectInitializer& Init) :
     AIControllerClass = AAIController::StaticClass();
     AutoPossessAI = EAutoPossessAI::Disabled;
     auto* M = GetCharacterMovement();
+    M->GetNavAgentPropertiesRef().bCanCrouch=true;
+    M->SetCrouchedHalfHeight(60.f);
+    M->MaxWalkSpeedCrouched=460.f;
     M->GravityScale = 1.53f;
     M->JumpZVelocity = 742;
     M->MaxWalkSpeed = 2180;
@@ -348,9 +402,21 @@ ARunner::ARunner(const FObjectInitializer& Init) :
     M->bOrientRotationToMovement = false;
     Eyes = CreateDefaultSubobject<UCameraComponent>(TEXT("Eyes"));
     Eyes->SetupAttachment(GetRootComponent());
-    Eyes->SetRelativeLocation(FVector(0,0,66));
+    Eyes->SetRelativeLocation(FVector(0,0,ViewOffset()));
     Eyes->bUsePawnControlRotation = true;
     Eyes->FieldOfView = 103;
+}
+
+void ARunner::OnStartCrouch(float Adjust, float Scaled)
+{
+    Super::OnStartCrouch(Adjust,Scaled);
+    Eyes->SetRelativeLocation(FVector(0,0,ViewOffset()));
+}
+
+void ARunner::OnEndCrouch(float Adjust, float Scaled)
+{
+    Super::OnEndCrouch(Adjust,Scaled);
+    Eyes->SetRelativeLocation(FVector(0,0,ViewOffset()));
 }
 
 void ARunner::BeginPlay()
@@ -567,7 +633,7 @@ void ARunner::Alternative_Implementation()
     const auto Here=GetActorLocation();
     if (Hero==2)
     {
-        const auto Eye=Here+FVector(0,0,66);
+        const auto Eye=Here+FVector(0,0,ViewOffset());
         const auto Aim=GetControlRotation().Vector();
         double Best=.983;
         ARunner* Mark=nullptr;
@@ -721,7 +787,7 @@ void ARunner::Tick(float Dt)
     }
     if (!Active()) return;
     if (Kit==HintKit) HintKit=INDEX_NONE;
-    if (IsLocallyControlled() && (Hopping || JumpBufferedUntil>=GetWorld()->GetTimeSeconds()) &&
+    if (IsLocallyControlled() && !bIsCrouched && (Hopping || JumpBufferedUntil>=GetWorld()->GetTimeSeconds()) &&
         GetCharacterMovement()->IsMovingOnGround())
     {
         JumpBufferedUntil=-1;

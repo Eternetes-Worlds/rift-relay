@@ -1,6 +1,8 @@
 #include "Relay.h"
 #include "InputKeyEventArgs.h"
 #include "Competitive.h"
+#include "Components/CapsuleComponent.h"
+#include "Camera/CameraComponent.h"
 #include "Engine/World.h"
 #include "Engine/Engine.h"
 #include "GameFramework/CharacterMovementComponent.h"
@@ -16,6 +18,11 @@ void ARelayState::TestTick()
     if (GetNetMode() != NM_Standalone) { bTest = false; return; }
     if (Now() < TestTime)
     {
+        if (TestStep==68)
+        {
+            auto* Controller=GetWorld()->GetFirstPlayerController();
+            Controller->SetControlRotation(Controller->GetControlRotation()+FRotator(0,100.*GetWorld()->GetDeltaSeconds(),0));
+        }
         if (TestStep==15 || TestStep==16)
         {
             auto* Controller=GetWorld()->GetFirstPlayerController();
@@ -371,20 +378,20 @@ void ARelayState::TestTick()
         case 22:
             Key(EKeys::W,false);
             Key(EKeys::D,true);
-            TestTime=Now()+.09f;
+            TestTime=Now()+.23f;
             break;
         case 23:
             Expect(FMath::IsNearlyEqual(A->GetVelocity().Size2D(),RunSpeed,1.) && A->GetVelocity().Y>900,TEXT("ground lateral at base speed"));
             // Overlap the two keys, as happens during a quick change of side.
             Key(EKeys::A,true);
-            TestTime=Now()+.09f;
+            TestTime=Now()+.31f;
             break;
         case 24:
             Expect(FMath::IsNearlyEqual(A->GetVelocity().Size2D(),RunSpeed,1.) && A->GetVelocity().Y< -900,TEXT("ground A/D reversal at base speed"));
             Key(EKeys::A,false);
             Key(EKeys::D,false);
             Key(EKeys::W,true);
-            TestTime=Now()+.16f;
+            TestTime=Now()+.23f;
             break;
         case 25:
             Key(EKeys::SpaceBar,true);
@@ -420,17 +427,47 @@ void ARelayState::TestTick()
             for (int FPS : {30,60,120,165})
             {
                 FVector Normal(RunSpeed,0,0),V=Normal,Wrong=Normal,Flick=Normal;
-                double Yaw=0, Travel=0;
+                FVector Running=Normal,StationaryView=Normal;
+                double Yaw=0, GroundYaw=0, Travel=0;
                 for (int n=0; n<FPS*5; ++n)
                 {
-                    const double Sign=(n*4/FPS)%2==0 ? 1. : -1.;
+                    // Use equal left/right durations even at 30 FPS (7.5 frames per quarter).
+                    const double Sign=(n/FMath::RoundToInt(FPS*.25))%2==0 ? 1. : -1.;
                     Yaw+=Sign*57./FPS;
                     const auto Wish=FRotator(0,Yaw+Sign*90,0).Vector();
-                    Normal=MoveFlat(Normal,Wish,Yaw,0,1./FPS,RunSpeed,false);
+                    GroundYaw+=Sign*100./FPS;
+                    const auto Side=FRotator(0,GroundYaw+Sign*90,0).Vector();
+                    Running=MoveFlat(Running,Side,GroundYaw,Sign*100.,1./FPS,RunSpeed,true);
+                    StationaryView=MoveFlat(StationaryView,FVector::RightVector*Sign,0,0,1./FPS,RunSpeed,true);
+                    Normal=MoveFlat(Normal,FVector::RightVector*Sign,0,0,1./FPS,RunSpeed,false);
                     Wrong=MoveFlat(Wrong,Wish,Yaw,-Sign*57.,1./FPS,RunSpeed,false);
                     Flick=MoveFlat(Flick,Wish,Yaw,Sign*480.,1./FPS,RunSpeed,false);
                     V=MoveFlat(V,Wish,Yaw,Sign*57.,1./FPS,RunSpeed,false);
                     if (n<FPS) Travel+=V.X/FPS;
+                }
+                UE_LOG(LogTemp,Display,TEXT("RR CONTROL fps=%d ground=%.1f keys=%.1f wrong=%.1f flick=%.1f"),
+                    FPS,Running.Size2D(),Normal.Size2D(),Wrong.Size2D(),Flick.Size2D());
+                Expect(Running.Size2D()>RunSpeed*1.25 && Running.Size2D()<=RunSpeed*1.321 &&
+                    StationaryView.Size2D()<=RunSpeed+.01,TEXT("ground sweep without jumping, no keyboard boost"));
+                for (int i=0;i<FPS/2;++i)
+                    Running=MoveFlat(Running,FVector::ForwardVector,0,0,1./FPS,RunSpeed,true);
+                Expect(FMath::IsNearlyEqual(Running.X,RunSpeed,.1),TEXT("ground settles to base pace"));
+                const FVector Right=FVector::RightVector;
+                Expect(MoveFlat(Right*RunSpeed,Right,0,-100,1./FPS,RunSpeed,true).Equals(Right*RunSpeed,.01) &&
+                    MoveFlat(Right*RunSpeed,Right,0,480,1./FPS,RunSpeed,true).Equals(Right*RunSpeed,.01),
+                    TEXT("ground rejects opposite yaw and flicks"));
+                for (const FVector Axis : {FVector::ForwardVector,-FVector::ForwardVector,Right,-Right})
+                {
+                    FVector Back=Axis*BladeSpeed;
+                    for (int i=0;i<FPS/2;++i)
+                    {
+                        Back=MoveFlat(Back,-Axis,0,0,1./FPS,BladeSpeed,false);
+                        if (i==FPS/5) Expect((Back|Axis)>0 && (Back|Axis)<BladeSpeed*.55,TEXT("brake first"));
+                    }
+                    Expect((Back|Axis)<-400 && FVector::CrossProduct(Back,Axis).Size()<.01,
+                        TEXT("reverse without lateral drift"));
+                    Expect(MoveFlat(Back,FVector::ZeroVector,0,0,.2,BladeSpeed,false).Equals(Back),
+                        TEXT("release keeps partial air correction"));
                 }
                 Expect(FMath::IsNearlyEqual(V.Size2D(),StrafeLimit,.1),TEXT("coordinated cap across frame rates"));
                 Expect(FMath::IsNearlyEqual(Normal.Size2D(),RunSpeed,.1) && FMath::IsNearlyEqual(Wrong.Size2D(),RunSpeed,.1)
@@ -604,6 +641,126 @@ void ARelayState::TestTick()
             }
             UE_LOG(LogTemp,Display,TEXT("RR CONTROL actual hop straight=%.1f turning=%.1f"),StraightDistance,Distance);
             Expect(StraightDistance>850 && Distance>StraightDistance*1.12,TEXT("longer coordinated jump in world"));
+            GM->BeginMatch(DM,3,50,5,0,0);
+            SetPhase(Live,300);
+            BackAt.Init(Now()+60,Items().Num());
+            A->SetActorLocation({1480,0,94});
+            PC->SetControlRotation(FRotator::ZeroRotator);
+            TestTime=Now()+.15f;
+            break;
+        }
+        case 54:
+            Key(EKeys::D,true);
+            TestTime=Now()+.26f;
+            break;
+        case 55:
+            Expect(A->GetVelocity().Y>900,TEXT("jump starts moving right"));
+            HopStartX=A->GetActorLocation().X;
+            Key(EKeys::SpaceBar,true);
+            TestTime=Now()+.09f;
+            break;
+        case 56:
+            Key(EKeys::SpaceBar,false);
+            Key(EKeys::D,false);
+            Key(EKeys::A,true);
+            TestTime=Now()+.47f;
+            break;
+        case 57:
+            UE_LOG(LogTemp,Display,TEXT("RR CONTROL reverse v=%s drift=%.2f"),*A->GetVelocity().ToString(),
+                A->GetActorLocation().X-HopStartX);
+            Expect(A->GetCharacterMovement()->IsFalling() && A->GetVelocity().Y< -400 &&
+                FMath::Abs(A->GetActorLocation().X-HopStartX)<2,TEXT("D jump reverses with A in flight"));
+            Key(EKeys::A,false);
+            TestTime=Now()+.68f;
+            break;
+        case 58:
+            Key(EKeys::LeftControl,true);
+            Key(EKeys::W,true);
+            TestTime=Now()+.29f;
+            break;
+        case 59:
+        {
+            const FVector At=A->GetActorLocation();
+            UE_LOG(LogTemp,Display,TEXT("RR CONTROL duck z=%.1f eye=%.1f speed=%.1f"),At.Z,
+                A->Eyes->GetComponentLocation().Z,A->GetVelocity().Size2D());
+            Expect(A->bIsCrouched && A->GetCapsuleComponent()->GetScaledCapsuleHalfHeight()==60 &&
+                FMath::IsNearlyEqual(A->Eyes->GetComponentLocation().Z,At.Z+36.,.1) &&
+                FMath::IsNearlyEqual(A->GetVelocity().Size2D(),460.,1.),TEXT("Ctrl lowers collision and camera and limits speed"));
+            const FVector Head=At+FVector(0,0,31);
+            Expect(A->HeadOnLine(Head-FVector(100,0,0),Head+FVector(100,0,0)) &&
+                !A->HeadOnLine(Head-FVector(100,0,-60),Head+FVector(100,0,60)),TEXT("crouched helmet follows pose"));
+            Key(EKeys::W,false);
+            A->GetCharacterMovement()->StopMovementImmediately();
+            A->SetActorLocation({1025,2020,62});
+            Key(EKeys::LeftControl,false);
+            TestTime=Now()+.17f;
+            break;
+        }
+        case 60:
+            Expect(A->bIsCrouched && A->GetActorLocation().Z<70,TEXT("ramp blocks standing"));
+            A->SetActorLocation({1480,0,62});
+            TestTime=Now()+.15f;
+            break;
+        case 61:
+            Expect(!A->bIsCrouched && A->GetCapsuleComponent()->GetScaledCapsuleHalfHeight()==90 &&
+                A->Eyes->GetComponentLocation().Z>155,TEXT("stands automatically in the clear"));
+            Key(EKeys::RightControl,true);
+            TestTime=Now()+.12f;
+            break;
+        case 62:
+            Expect(A->bIsCrouched,TEXT("right Ctrl also crouches"));
+            PC->FlushPressedKeys();
+            TestTime=Now()+.15f;
+            break;
+        case 63:
+        case 65:
+        {
+            Expect(!A->bIsCrouched,TEXT("release crouch on focus loss"));
+            // Approach the inner shelf, then the tall block opposite at the
+            // same angle and speed. Only the reachable rim grants extra lift.
+            const bool Shelf=TestStep==64;
+            const FVector Dir(Shelf ? .6 : -.6,.8,0);
+            A->SetActorLocation({Shelf ? 1596. : 1173.,850,92});
+            PC->SetControlRotation(Dir.Rotation());
+            A->GetCharacterMovement()->Velocity=Dir*RunSpeed;
+            Key(EKeys::W,true);
+            Key(EKeys::SpaceBar,true);
+            TestTime=Now()+.53f;
+            break;
+        }
+        case 64:
+        case 66:
+        {
+            const bool Shelf=TestStep==65;
+            Key(EKeys::W,false);
+            Key(EKeys::SpaceBar,false);
+            const double Height=A->GetActorLocation().Z-92.;
+            UE_LOG(LogTemp,Display,TEXT("RR CONTROL glance shelf=%d height=%.1f %s"),int(Shelf),Height,*A->GetActorLocation().ToString());
+            Expect(Shelf ? Height>202 && Height<220 : Height>173 && Height<190,TEXT("extra lift only at reachable edges"));
+            if (Shelf)
+            {
+                TestTime=Now()+.75f;
+                break;
+            }
+            GM->BeginMatch(DM,3,50,5,0,0);
+            SetPhase(Live,300);
+            BackAt.Init(Now()+60,Items().Num());
+            PC->SetControlRotation(FRotator::ZeroRotator);
+            Key(EKeys::W,true);
+            TestTime=Now()+.35f;
+            break;
+        }
+        case 67:
+            Key(EKeys::D,true);
+            TestTime=Now()+.39f;
+            break;
+        case 68:
+        {
+            UE_LOG(LogTemp,Display,TEXT("RR CONTROL ground turn=%.1f"),A->GetVelocity().Size2D());
+            Expect(A->GetCharacterMovement()->IsMovingOnGround() && A->GetVelocity().Size2D()>RunSpeed*1.25,
+                TEXT("W+D with smooth yaw accelerates on level ground"));
+            Key(EKeys::D,false);
+            Key(EKeys::W,false);
             UE_LOG(LogTemp, Display, TEXT("RR TEST COMPLETE"));
             bTest = false;
             FPlatformMisc::RequestExit(false);

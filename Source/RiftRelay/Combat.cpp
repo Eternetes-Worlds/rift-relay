@@ -15,7 +15,7 @@ bool ARunner::Foe(const ARunner* Other) const
 
 ARunner* ARunner::AimTarget(FVector& End) const
 {
-    const FVector Eye=GetActorLocation()+FVector(0,0,66);
+    const FVector Eye=GetActorLocation()+FVector(0,0,ViewOffset());
     End=Eye+GetControlRotation().Vector()*11000.;
     FHitResult Contact;
     const FCollisionQueryParams Sight(SCENE_QUERY_STAT(RelayReticle),false,this);
@@ -35,7 +35,7 @@ bool ARunner::HeadOnLine(FVector Start, FVector End, double Radius) const
 {
     // Match the visible helmet, independently of the larger movement capsule.
     // Use the full path: the capsule surface can be in front of the head.
-    const FVector Helmet=GetActorLocation()+FVector(0,0,61);
+    const FVector Helmet=GetActorLocation()+FVector(0,0,HeadOffset());
     return FMath::PointDistToSegmentSquared(Helmet,Start,End)<=FMath::Square(26.+Radius);
 }
 
@@ -52,7 +52,7 @@ void ARunner::Hit(int Power, ARunner* Source, bool Head, bool Pierce)
     if (HP>0)
     {
         const auto Toward=(Source->GetActorLocation()-GetActorLocation()).GetSafeNormal2D();
-        const auto Contact=GetActorLocation()+Toward*(Head?24:34)+FVector(0,0,Head?61:29);
+        const auto Contact=GetActorLocation()+Toward*(Head?24:34)+FVector(0,0,Head?HeadOffset():29.+PoseOffset());
         Effect(Contact,Contact,Impact);
     }
     if (!Bot)
@@ -128,7 +128,7 @@ void ARunner::Shoot()
     const int Tool = Kit;
     if (!Owns(Tool)) { Kit=Eagle; return; }
     const FRotator View = Bot ? BotView : GetControlRotation();
-    FVector From = GetActorLocation() + FVector(0,0,66);
+    FVector From = GetActorLocation() + FVector(0,0,ViewOffset());
     FVector Start = From + View.RotateVector(FVector(46,15,-11));
     FCollisionQueryParams Query(SCENE_QUERY_STAT(RelayRay), false, this);
     if (Tool==Eagle)
@@ -313,7 +313,7 @@ void ARunner::Think(float Dt)
             const double D = FVector::Dist(Here,P->GetActorLocation());
             if (D >= Best) continue;
             FHitResult Trace;
-            if (GetWorld()->LineTraceSingleByChannel(Trace,Here+FVector(0,0,66),P->GetActorLocation(),ECC_Visibility,Vision)
+            if (GetWorld()->LineTraceSingleByChannel(Trace,Here+FVector(0,0,ViewOffset()),P->GetActorLocation(),ECC_Visibility,Vision)
                 && Trace.GetActor() != P) continue;
             Best = D;
             Mark = P;
@@ -322,8 +322,8 @@ void ARunner::Think(float Dt)
         if (Mark)
         {
             Kit = Orbs > 0 && Best > 410 && Best < 1850 ? Orb : Shards > 0 && Best < 780 ? Fan : Cells>0 && Best<1800 ? Pulse : Eagle;
-            FVector Aim = Mark->GetActorLocation() - Here - FVector(0,0,66);
-            if (Kit==Eagle && FMath::FRand()<.30f) Aim.Z+=61;
+            FVector Aim = Mark->GetActorLocation() - Here - FVector(0,0,ViewOffset());
+            if (Kit==Eagle && FMath::FRand()<.30f) Aim.Z+=Mark->HeadOffset();
             if (Kit == Orb) Aim += Mark->GetVelocity() * (Best/3400.) - FVector(0,0,48);
             const float Spread = FMath::Min(6.f, float(2300/FMath::Max(1.,Best)) + 1.55f);
             FRotator View = Aim.Rotation() + FRotator(FMath::FRandRange(-Spread,Spread), FMath::FRandRange(-Spread,Spread),0);

@@ -320,8 +320,10 @@ void Relay::BuildCourt(UWorld* World)
             Court.Add({t*2160.,s*950.,296},{436,505,13},Gold,false,Zero,0,true);
             // Two approaches to the side towers. The inner shelf catches
             // an apex, the outer one needs a well-timed jump across the sill.
-            Court.Add({t*1820.,s*950.,105},{264,224,210},Dark,true);
-            Court.Add({t*1820.,s*950.,214},{272,234,12},Gold,true);
+            // One continuous collision face. The decorative overhang can
+            // otherwise catch a rising capsule and cancel a glancing jump.
+            Court.Add({t*1820.,s*950.,109.5},{264,224,219},Dark,true);
+            Court.Add({t*1820.,s*950.,214},{272,234,12},Gold);
             Court.Add({t*2160.,s*1315.,124},{244,246,248},Dark,true);
             Court.Add({t*2160.,s*1315.,255},{252,254,14},Team,true);
             Court.Add({t*2160.,s*2055.,11},{256,108,22},Gold,true);

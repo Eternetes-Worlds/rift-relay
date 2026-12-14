@@ -63,8 +63,12 @@ void ARunner::BuildModel()
         auto* Hip = Joint(Model,FVector(0,Sign*14,-12));
         Legs.Add(Hip);
         Put(Hip,1,{0,0,-18},{25,23,48},Black);
-        Put(Hip,1,{-3,0,-50},{23,20,47},Shell,FRotator(-9,0,0));
-        Put(Hip,0,{3,0,-69},{35,21,15},Metal);
+        auto* Knee=Joint(Hip,FVector(0,0,-34));
+        Knees.Add(Knee);
+        Put(Knee,1,{-3,0,-16},{23,20,47},Shell,FRotator(-9,0,0));
+        auto* Boot=Joint(Knee,FVector(0,0,-35));
+        Boots.Add(Boot);
+        Put(Boot,0,{3,0,0},{35,21,15},Metal);
         Plates.Add(Put(Model,1,{1,Sign*30.,31},{30,26,34},Gold));
         Put(Model,1,{18,Sign*25.,17},{43,21,22},Metal,FRotator(-22,Sign*-18,0));
         Put(Model,1,{32,Sign*15.,12},{22,18,18},Black);
@@ -225,7 +229,7 @@ void ARunner::Animate(float Dt)
     // Keep the collision capsule authoritative. Flinch, tumble and shrink only the visible suit.
     Model->SetRelativeTransform(FTransform(
         FRotator(14*Flinch+88*Fall,Lean*Fall*21,Lean*(10*Flinch+22*Fall)),
-        FVector(-8*Flinch-52*Fall,Lean*18*Fall,-5*Flinch-86*Fall*Fall+24*Fall*Scale),FVector(Scale)));
+        FVector(-8*Flinch-52*Fall,Lean*18*Fall,PoseOffset()-5*Flinch-(86.+2.*PoseOffset())*Fall*Fall+24*Fall*Scale),FVector(Scale)));
     if (BladeGrip->IsVisible()!=(LastKit==Blade)) BladeGrip->SetVisibility(LastKit==Blade,true);
     if (Grip->IsVisible()!=(LastKit!=Blade)) Grip->SetVisibility(LastKit!=Blade,true);
     // Wind up, cut across the view, then roll the wrist back into guard.
@@ -244,7 +248,14 @@ void ARunner::Animate(float Dt)
     float Run = FMath::Min(1.f,float(GetVelocity().Size2D()/RunSpeed));
     Step += Dt*Run*17;
     float Swing = FMath::Sin(Step)*Run;
-    for (int i=0;i<Legs.Num();++i) Legs[i]->SetRelativeRotation(FRotator((i?1:-1)*(Swing*36+Fall*17),0,0));
+    for (int i=0;i<Legs.Num();++i)
+    {
+        const double Stride=(i?1:-1)*(Swing*36+Fall*17);
+        const double Hip=bIsCrouched ? 80.+Stride*.35 : Stride;
+        Legs[i]->SetRelativeRotation(FRotator(Hip,0,0));
+        Knees[i]->SetRelativeRotation(FRotator(bIsCrouched ? -160. : 0.,0,0));
+        Boots[i]->SetRelativeRotation(FRotator(bIsCrouched ? 160.-Hip : 0.,0,0));
+    }
     Kick = FMath::Max(0.f,Kick - Dt*7.5f);
     if (PistolOut)
     {

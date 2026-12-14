@@ -215,6 +215,7 @@ void ARelayState::Respawn(ARunner* P)
     P->GetCapsuleComponent()->SetCollisionEnabled(ECollisionEnabled::QueryAndPhysics);
     auto Facing = (-Start).GetSafeNormal2D().Rotation();
     P->TeleportTo(Start, Facing, false, true);
+    P->UnCrouch();
     if (auto* C = P->GetController()) { C->SetControlRotation(Facing); C->ClientSetRotation(Facing, true); }
     P->ForceNetUpdate();
 }
@@ -365,6 +366,16 @@ void ARelayState::Tick(float Dt)
                     }
                     TestStep++;
                 }
+                if (TestStep==2 && Other->bIsCrouched)
+                {
+                    UE_LOG(LogTemp,Display,TEXT("RR NETWORK HOST crouched=1 view=%.0f"),Other->ViewOffset());
+                    TestStep++;
+                }
+                if (TestStep==3 && !Other->bIsCrouched)
+                {
+                    UE_LOG(LogTemp,Display,TEXT("RR NETWORK HOST stood=1"));
+                    TestStep++;
+                }
                 if (!Other->GetCharacterMovement()->IsFalling()) continue;
                 if (Elapsed>TestTime)
                 {
@@ -424,11 +435,18 @@ void ARelayState::Tick(float Dt)
             {
                 UE_LOG(LogTemp,Display,TEXT("RR NETWORK CLIENT pickup=%d kept=%d hint=%d"),
                     P->Cells,int(P->Kit==Eagle),int(P->PickupLabel().Contains(TEXT("[4]"))));
+                PC->InputKey(FInputKeyEventArgs::CreateSimulated(EKeys::LeftControl,IE_Pressed,1.f));
                 PC->InputKey(FInputKeyEventArgs::CreateSimulated(EKeys::Four,IE_Pressed,1.f));
                 PC->InputKey(FInputKeyEventArgs::CreateSimulated(EKeys::Four,IE_Released,0.f));
                 TestStep++;
             }
-            if ((TestStep && Playing>4) || Elapsed>15)
+            if (P && TestStep==12 && Playing>3.7)
+            {
+                UE_LOG(LogTemp,Display,TEXT("RR NETWORK CLIENT crouched=%d"),int(P->bIsCrouched));
+                PC->InputKey(FInputKeyEventArgs::CreateSimulated(EKeys::LeftControl,IE_Released,0.f));
+                TestStep++;
+            }
+            if ((TestStep && Playing>4.25) || Elapsed>15)
             {
                 if (P) UE_LOG(LogTemp,Display,TEXT("RR NETWORK CLIENT switched=%d"),int(P->Kit==Pulse));
                 UE_LOG(LogTemp,Display,TEXT("RR NETWORK CLIENT phase=%d rule=%d arena=%d pilots=%d items=%d pawn=%s"),Phase,Rule,Built,Roster().Num(),BackAt.Num(),P ? *P->Alias : TEXT("missing"));

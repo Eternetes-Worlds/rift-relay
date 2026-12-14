@@ -170,12 +170,14 @@ public:
     virtual void UpdateCharacterStateBeforeMovement(float Dt) override;
     virtual bool CanDelaySendingMove(const FSavedMovePtr& NewMove) override;
     virtual bool DoJump(bool bReplayingMoves, float DeltaTime) override;
+    virtual void PhysFalling(float Dt, int32 Iterations) override;
     virtual void HandleImpact(const FHitResult& Hit, float TimeSlice, const FVector& MoveDelta) override;
     virtual void SetPostLandedPhysics(const FHitResult& Hit) override;
     virtual void CalcVelocity(float Dt, float Friction, bool bFluid, float Braking) override;
 private:
     double TurnRate = 0;
     bool LandedThisMove = false;
+    bool TouchedLip = false;
 };
 
 UCLASS()
@@ -184,6 +186,11 @@ class ARunner : public ACharacter
     GENERATED_BODY()
 public:
     ARunner(const FObjectInitializer& Init);
+    virtual void OnStartCrouch(float Adjust, float Scaled) override;
+    virtual void OnEndCrouch(float Adjust, float Scaled) override;
+    double PoseOffset() const { return bIsCrouched ? -30. : 0.; }
+    double ViewOffset() const { return 66.+PoseOffset(); }
+    double HeadOffset() const { return 61.+PoseOffset(); }
     virtual void BeginPlay() override;
     virtual void Tick(float Dt) override;
     virtual void SetupPlayerInputComponent(UInputComponent* Input) override;
@@ -225,6 +232,8 @@ public:
     UPROPERTY(Transient) TArray<TObjectPtr<UStaticMeshComponent>> Vanes;
     UPROPERTY(Transient) TArray<TObjectPtr<UStaticMeshComponent>> Crest;
     UPROPERTY(Transient) TArray<TObjectPtr<USceneComponent>> Legs;
+    UPROPERTY(Transient) TArray<TObjectPtr<USceneComponent>> Knees;
+    UPROPERTY(Transient) TArray<TObjectPtr<USceneComponent>> Boots;
     UPROPERTY(Replicated) int32 ID = -1;
     UPROPERTY(Replicated) FString Alias;
     UPROPERTY(Replicated) int32 Side = 0;

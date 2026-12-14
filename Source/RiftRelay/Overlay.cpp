@@ -77,7 +77,7 @@ void ARelayHUD::MenuPanel(ARelayPC* PC)
         DrawTexture(Logo,X*ScaleUI,Y*ScaleUI,480*ScaleUI,150*ScaleUI,0,.222f,1,.556f);
     else Label(TEXT("RIFT  /  RELAY"),X+26,Y+32,54,White);
     Box(X,Y+148,480,1,Fade(Ice,.45f));
-    Label(TEXT("V E R S U S    /    06"),X+16,Y+153,16,Ice);
+    Label(TEXT("V E R S U S    /    07"),X+16,Y+153,16,Ice);
     Label(PC->GetNetMode()==NM_Standalone ? TEXT("ЛОКАЛЬНЫЙ МАТЧ") : PC->HasAuthority()?TEXT("LAN    /    СЕРВЕР"):TEXT("LAN    /    ИГРОК"),X+463,Y+153,15,Pale,1);
     const bool Full=GetWorld()->GetGameViewport() && GetWorld()->GetGameViewport()->IsFullScreenViewport();
     const FString Captions[]={TEXT("Режим"),TEXT("Арена"),TEXT("Герой"),TEXT("Боты"),Survival(PC->Rule)?TEXT("Побед до конца"):TEXT("Фраги до победы"),
@@ -106,7 +106,7 @@ void ARelayHUD::MenuPanel(ARelayPC* PC)
     Label(PC->bSetup?TEXT("ПРОДОЛЖИТЬ"):TEXT("W S    /    A D"),X+117,Y+648,19,PC->bSetup?Ice:Pale,.5f);
     Box(X+243,Y+634,237,50,PC->Hover==10?Ink(0x873727):Steel);
     Label(PC->ConfirmExit?TEXT("ТОЧНО ВЫЙТИ?"):TEXT("ВЫЙТИ ИЗ ИГРЫ"),X+361,Y+648,19,White,.5f);
-    Label(TEXT("F1   Меню     H   Камера     G   Герой     1   Нож"),X+240,Y+702,17,Pale,.5f);
+    Label(TEXT("F1  Меню     H  Камера     G  Герой     1  Нож     Ctrl  Присед"),X+240,Y+702,16,Pale,.5f);
 
     const TCHAR* Routes[]={TEXT("Площадки и боковые трамплины"),TEXT("Виадуки над нижними проходами"),
         TEXT("Колоннады и высокие балконы"),TEXT("Узкие мосты над пропастью"),TEXT("Два форта и обходные пандусы")};
@@ -219,7 +219,7 @@ void ARelayHUD::Overlay(ARelayState* S, ARunner* P)
         if (Target && !Enemy && Team)
         {
             FVector2D XY;
-            if (PlayerOwner->ProjectWorldLocationToScreen(Target->GetActorLocation()+FVector(0,0,116),XY,true))
+            if (PlayerOwner->ProjectWorldLocationToScreen(Target->GetActorLocation()+FVector(0,0,Target->HeadOffset()+55.),XY,true))
             {
                 const float Left=XY.X/ScaleUI-30, Top=XY.Y/ScaleUI-4;
                 Box(Left-2,Top-2,64,10,Night);
@@ -313,7 +313,8 @@ void ARelayHUD::Overlay(ARelayState* S, ARunner* P)
     const double Speed=P->GetVelocity().Size2D();
     const bool Boosted=Speed>BaseSpeed(P->Kit)+20;
     Label(FString::Printf(TEXT("%.1f м/с"),Speed/100.),43,32,20,Boosted?Sun:Mint);
-    if (Boosted) Label(FString::Printf(TEXT("+%.0f%%"),100*(Speed/BaseSpeed(P->Kit)-1)),195,33,18,Sun,1);
+    if (P->bIsCrouched) Label(TEXT("CTRL"),195,33,16,Mint,1);
+    else if (Boosted) Label(FString::Printf(TEXT("+%.0f%%"),100*(Speed/BaseSpeed(P->Kit)-1)),195,33,18,Sun,1);
     Label(TEXT("F1   МЕНЮ     TAB   СЧЁТ"),43,58,14,White);
 }
 
@@ -445,6 +446,7 @@ void ARelayHUD::DrawHUD()
         }
         else if (Frame==12 && Time>14.9)
         {
+            PC->InputKey(FInputKeyEventArgs::CreateSimulated(EKeys::LeftControl,IE_Pressed,1.f));
             PC->InputKey(FInputKeyEventArgs::CreateSimulated(EKeys::W,IE_Pressed,1.f));
             Frame++;
         }
@@ -456,6 +458,7 @@ void ARelayHUD::DrawHUD()
         }
         else if (Frame==14 && Time>15.65)
         {
+            PC->InputKey(FInputKeyEventArgs::CreateSimulated(EKeys::LeftControl,IE_Released,0.f));
             PC->InputKey(FInputKeyEventArgs::CreateSimulated(EKeys::W,IE_Released,0.f));
             PC->InputKey(FInputKeyEventArgs::CreateSimulated(EKeys::H,IE_Pressed,1.f));
             PC->InputKey(FInputKeyEventArgs::CreateSimulated(EKeys::One,IE_Pressed,1.f));
