@@ -30,7 +30,8 @@ const TArray<Spot>& Relay::Items()
         {{-2550,-1700,0},Shield,19}, {{2550,1700,0},Shield,19},
         {{-2550,1700,0},Nova,13}, {{2550,-1700,0},Nova,13},
         {{0,1100,0},Pad,0}, {{0,-1100,0},Pad,0},
-        {{-1080,0,0},Med,10}, {{1080,0,0},Med,10}, {{0,0,0},Core,20}
+        {{-1080,0,0},Med,10}, {{1080,0,0},Med,10}, {{-2710,730,0},Rapid,12}, {{2710,-730,0},Rapid,12},
+        {{-2710,-730,0},Rapid,12}, {{2710,730,0},Rapid,12}, {{0,0,0},Core,20}
     };
     return Spots;
 }
@@ -54,7 +55,8 @@ namespace
         void Add(FVector P, FVector Size, uint32 RGB, bool Solid = false,
             FRotator R = FRotator::ZeroRotator, int Kind = 0, bool Glow = false)
         {
-            uint64 Key = RGB | (uint64(Kind) << 32) | (uint64(Solid) << 38) | (uint64(Glow) << 39);
+            const bool Shadow=!Glow && RGB!=1 && (Solid || Size.Z>=18);
+            uint64 Key = (uint64(Shadow) << 40) | RGB | (uint64(Kind) << 32) | (uint64(Solid) << 38) | (uint64(Glow) << 39);
             auto*& C = Batches.FindOrAdd(Key);
             if (!C)
             {
@@ -68,7 +70,7 @@ namespace
                 C->SetCollisionObjectType(ECC_WorldStatic);
                 C->SetCollisionResponseToAllChannels(ECR_Block);
                 C->SetCollisionEnabled(Solid ? ECollisionEnabled::QueryAndPhysics : ECollisionEnabled::NoCollision);
-                C->SetCastShadow(!Glow && RGB != 1);
+                C->SetCastShadow(Shadow);
                 if (RGB == 1) C->SetVisibility(false);
                 Tint(C,Ink(RGB) * (Glow ? 1.65f : 1.f),Glow);
             }
@@ -100,6 +102,7 @@ UStaticMeshComponent* Relay::Shape(AActor* Owner, USceneComponent* Parent, int M
     Part->SetupAttachment(Parent);
     Part->SetStaticMesh(MeshOf(Mesh));
     Part->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+    Part->SetReceivesDecals(false);
     Part->SetCastShadow(!Glow);
     Part->SetCanEverAffectNavigation(false);
     Part->SetRelativeTransform(FTransform(R,P,Size/100));
@@ -165,8 +168,8 @@ void Relay::BuildCourt(UWorld* World)
     auto Deck = [&](double X,double Y,double Z,double W,double D,uint32 Accent)
     {
         Court.Add({X,Y,Z-38},{W,D,76},InkBlue,true);
-        Court.Add({X,Y,Z-6},{W+3,D+3,16},Trim);
-        Court.Add({X,Y,Z-24},{W+5,D+5,9},Accent,false,Zero,0,true);
+        Court.Add({X,Y,Z-6},{W-1,D-1,16},Trim);
+        Court.Add({X,Y,Z-24},{W+7,D+7,9},Accent,false,Zero,0,true);
     };
     auto Pillar = [&](double X,double Y,double H,double D,uint32 Accent)
     {
@@ -201,7 +204,7 @@ void Relay::BuildCourt(UWorld* World)
         Court.Add({0,0,-80},{6600,5200,160},Floors[Map],true);
         for (int i=-6; i<=6; ++i)
             for (int j=-5; j<=5; ++j)
-                Court.Add({500.*i,460.*j,0},{494,455,1.5},Map ? (i+j)%2 ? Floors[Map]+0x111111 : Floors[Map]+0x1c1c1c : (i+j)%2 ? 0xdeb990 : 0xe7c299);
+                Court.Add({500.*i,460.*j,0},{494,455,3.0},Map ? (i+j)%2 ? Floors[Map]+0x111111 : Floors[Map]+0x1c1c1c : (i+j)%2 ? 0xdeb990 : 0xe7c299);
     }
     for (int s : {-1,1})
     {
@@ -288,8 +291,8 @@ void Relay::BuildCourt(UWorld* World)
             Court.Add({s*3165.,Y+v*386.,1149},{18,122,91},Team,false,FRotator(0,0,v*18));
         }
         // Raised gallery and two walkable ramps, with two paths under the solar hoops.
-        Court.Add({0,s*2040.,157},{1520,1000,314},InkBlue,true);
-        Court.Add({0,s*2040.,304},{1520,1000,32},Trim,true);
+        Court.Add({0,s*2040.,144},{1520,1000,288},InkBlue,true);
+        Court.Add({0,s*2040.,304},{1526,1006,32},Trim,true);
         Court.Add({0,s*1535.,244},{1510,30,30},Gold,false,Zero,0,true);
         Court.Add({0,s*2040.,321},{1500,955,2},Team);
         for (int t : {-1,1})
@@ -305,16 +308,23 @@ void Relay::BuildCourt(UWorld* World)
             Court.Add({t*850.,s*820.,167},{476,417,20},Gold);
             for (int v : {-1,1})
             {
-                Court.Add({t*850.+v*185,s*820.,119},{42,418,196},Dark);
+                Court.Add({t*850.+v*185,s*820.,119},{42,431,196},Dark);
                 Court.Add({t*850.+v*188,s*820.,275},{18,425,65},Trim);
-                Court.Add({t*850.,s*820.+v*156,109},{480,35,210},Dark);
+                Court.Add({t*850.,s*820.+v*156,109},{481,35,210},Dark);
             }
             Court.Add({t*850.,s*820.,368},{420,374,6},t<0 ? Teal : Hot);
-            Court.Add({t*2160.,s*950.,235},{410,480,470},Sand,true);
-            Court.Add({t*2160.,s*950.,478},{449,517,32},Stone,true);
-            Court.Add({t*2160.,s*950.,401},{428,498,83},InkBlue);
+            Court.Add({t*2160.,s*950.,203},{410,480,406},Sand,true);
+            Court.Add({t*2160.,s*950.,422},{449,517,32},Stone,true);
+            Court.Add({t*2160.,s*950.,345},{428,498,83},InkBlue);
             Court.Add({t*2160.,s*950.,85},{436,504,170},t < 0 ? Teal : Hot);
-            Court.Add({t*2160.,s*950.,354},{428,497,13},Gold,false,Zero,0,true);
+            Court.Add({t*2160.,s*950.,296},{436,505,13},Gold,false,Zero,0,true);
+            // Two approaches to the side towers. The inner shelf catches
+            // an apex, the outer one needs a well-timed jump across the sill.
+            Court.Add({t*1820.,s*950.,105},{264,224,210},Dark,true);
+            Court.Add({t*1820.,s*950.,214},{272,234,12},Gold,true);
+            Court.Add({t*2160.,s*1315.,124},{244,246,248},Dark,true);
+            Court.Add({t*2160.,s*1315.,255},{252,254,14},Team,true);
+            Court.Add({t*2160.,s*2055.,11},{256,108,22},Gold,true);
             for (int k=0;k<3;++k)
                 Court.Add({t*(1180.+k*160),s*305.,3},{95,34,4},InkBlue,false,FRotator(0,-t*s*32,0));
             Court.Add({t*606.,s*2310.,785},{130,190,930},Stone,true);
@@ -345,12 +355,12 @@ void Relay::BuildCourt(UWorld* World)
     {
         const double A = j*10.;
         auto Rot = FRotator(0,A,0);
-        Court.Add(Rot.RotateVector(FVector(540,0,3)),{27,89,4},j%3 ? InkBlue : Gold,false,Rot);
+        Court.Add(Rot.RotateVector(FVector(540,0,3)),{27,86,4},j%3 ? InkBlue : Gold,false,Rot);
         double R = FMath::DegreesToRadians(A);
         if (!Map) for (int k : {-1,1})
         {
             double Size = k < 0 ? 535. : 452.;
-            Court.Add({0,Size*FMath::Cos(R),1300+Size*FMath::Sin(R)},{86,Size*.185, k<0?62.:23.},k<0?InkBlue:Gold,false,FRotator(0,0,-A),0,k>0);
+            Court.Add({0,Size*FMath::Cos(R),1300+Size*FMath::Sin(R)},{86,Size*.161, k<0?62.:23.},k<0?InkBlue:Gold,false,FRotator(0,0,-A),0,k>0);
         }
         auto Peak = Rot.RotateVector(FVector(7300+(j%4)*420,0,0));
         auto H = double(1550 + (j*5347)%2040);
@@ -378,7 +388,7 @@ void Relay::BuildCourt(UWorld* World)
     }
     for (auto Spot : Items())
     {
-        const uint32 Colors[] = {0x5effa6,0x32ccff,0xffcb3f,0xff522b,0x61fffd,0xe079ff};
+        const uint32 Colors[] = {0x5effa6,0x32ccff,0xffcb3f,0xff522b,0x61fffd,0xe079ff,0x68afff};
         const double D = Spot.Kind == Pad ? 234 : 136;
         Court.Add(Spot.Floor+FVector(0,0,5),{D,D,10},Dark,false,Zero,2);
         Court.Add(Spot.Floor+FVector(0,0,11),{D*.85,D*.85,4},Colors[Spot.Kind],false,Zero,2,true);
@@ -419,6 +429,7 @@ void Relay::BuildCourt(UWorld* World)
 void ARelayState::Rebuild()
 {
     if (Built==Arena) return;
+    ClearMarks();
     if (Geometry)
     {
         Geometry->Rename(nullptr,nullptr,REN_DontCreateRedirectors|REN_NonTransactional);
@@ -435,6 +446,8 @@ void ARelayState::BeginPlay()
     SetActorHiddenInGame(false);
     Rebuild();
     if (GetWorld()->AllowAudioPlayback()) WarmAudio();
+    if (GetNetMode()!=NM_DedicatedServer)
+        ImpactMaterial=LoadObject<UMaterialInterface>(nullptr,TEXT("/Game/Effects/M_RelayImpact.M_RelayImpact"));
     if (HasAuthority()) BackAt.Init(0,Items().Num());
     if (GetNetMode() == NM_DedicatedServer) return;
     for (const auto& Spot : Items())
@@ -450,6 +463,16 @@ void ARelayState::BeginPlay()
             Shape(this,Token,0,{},FVector(64),Ink(0xd141ff)*3,FRotator(45,0,45),true);
             for (int i : {-1,1})
                 Shape(this,Token,0,{0,i*49.,0},{14,14,104},White,FRotator(0,0,i*25),true);
+        }
+        else if (Spot.Kind==Rapid)
+        {
+            // Three luminous cells in a dark yoke, unique to slot four.
+            Shape(this,Token,0,{},FVector(22,82,39),Ink(0x101d39));
+            for (int i=-1;i<=1;++i)
+            {
+                Shape(this,Token,2,{0,i*25.,0},{18,18,75},Ink(0x469fff)*3,Zero,true);
+                Shape(this,Token,2,{0,i*25.,30},{20,20,7},White,Zero,true);
+            }
         }
         else if (Spot.Kind == Med)
         {

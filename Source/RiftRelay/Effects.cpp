@@ -1,6 +1,8 @@
 #include "Relay.h"
 #include "Components/InstancedStaticMeshComponent.h"
 #include "Engine/StaticMesh.h"
+#include "Components/DecalComponent.h"
+#include "Materials/MaterialInterface.h"
 #include "Engine/World.h"
 
 using namespace Relay;
@@ -10,6 +12,43 @@ namespace
     enum Layer { Cyan, Gold, WhiteHot, Ember, Cloud, Violet, Flame, LayerCount };
     constexpr uint32 Colors[LayerCount]={0x47eeff,0xffbc28,0xfff1ab,0xff4716,0x47405a,0x9f87ff,0xffaa18};
     constexpr float Energy[LayerCount]={2.6f,2.1f,4.f,2.f,1.f,2.1f,3.8f};
+}
+
+void ARunner::SurfaceHit_Implementation(FVector_NetQuantize10 Point,FVector_NetQuantizeNormal Normal,bool Blast)
+{
+    if (GetNetMode()==NM_DedicatedServer) return;
+    if (auto* S=GetWorld()->GetGameState<ARelayState>()) S->AddMark(Point,Normal,Blast);
+}
+
+void ARelayState::ClearMarks()
+{
+    for (auto Mark : Marks)
+        if (Mark.IsValid()) Mark->DestroyComponent();
+    Marks.Reset();
+}
+
+void ARelayState::AddMark(FVector Point,FVector Normal,bool Blast)
+{
+    if (!ImpactMaterial || Normal.IsNearlyZero()) return;
+    // Decals use the impact plane (not the tracer or the blast radius).
+    // Only the cosmetic event is multicast. Nothing is replicated per frame.
+    Marks.RemoveAll([](const auto& Entry){return !Entry.IsValid();});
+    if (Marks.Num()>=96)
+    {
+        Marks[0]->DestroyComponent();
+        Marks.RemoveAt(0,1,EAllowShrinking::No);
+    }
+    auto* Stamp=NewObject<UDecalComponent>(this);
+    const double Radius=Blast ? 92. : 9.;
+    Stamp->DecalSize=FVector(Blast ? 24. : 16.,Radius,Radius);
+    Stamp->SetDecalMaterial(ImpactMaterial);
+    Stamp->SetFadeScreenSize(.001f);
+    FRotator Rotation=(-Normal).Rotation();
+    Rotation.Roll=FMath::Fmod(Point.X*13+Point.Y*7+Point.Z*19,360.);
+    Stamp->SetWorldLocationAndRotation(Point+Normal*5,Rotation);
+    Stamp->RegisterComponent();
+    Stamp->SetFadeOut(Blast ? 10.f : 5.f,Blast ? 3.f : 1.5f,false);
+    Marks.Add(Stamp);
 }
 
 void ARelayState::AddVisual(FVector From, FVector To, int Kind)

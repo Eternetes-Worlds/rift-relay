@@ -10,6 +10,8 @@
 #include "Relay.generated.h"
 
 class ARunner;
+class UDecalComponent;
+class UMaterialInterface;
 class UCameraComponent;
 class UInstancedStaticMeshComponent;
 class UStaticMeshComponent;
@@ -18,7 +20,7 @@ namespace Relay
 {
     enum Rule { DM, TDM, LMS, LTS };
     enum Phase { Lobby, Ready, Live, Break, Results };
-    enum Item { Med, Shield, Burst, Nova, Pad, Core };
+    enum Item { Med, Shield, Burst, Nova, Pad, Core, Rapid };
     enum Kit { Pulse, Fan, Orb, Blade, Eagle };
     constexpr int Slots[] = {Blade, Eagle, Fan, Pulse, Orb};
     constexpr int SlotCount = UE_ARRAY_COUNT(Slots);
@@ -26,7 +28,7 @@ namespace Relay
     constexpr float BloomRecovery = 12.f, MaxBloom = 8.f;
     int EagleDamage(double Distance, bool Head);
     FVector MoveFlat(FVector Flat, FVector Wish, double ViewYaw, double TurnRate, double Dt, double Run, bool Ground);
-    constexpr double RunSpeed = 980., BladeSpeed = 1300., StrafeLimit = 1890.;
+    constexpr double RunSpeed = 920., BladeSpeed = 1300., StrafeLimit = 1890.;
     inline double BaseSpeed(int KitId) { return KitId==Blade ? BladeSpeed : RunSpeed; }
     inline uint32 HealthTint(int HP) { return HP>66 ? 0x4aff79 : HP>=25 ? 0xffdc27 : 0xff3f36; }
     inline bool Teams(int RuleId) { return RuleId == TDM || RuleId == LTS; }
@@ -97,6 +99,10 @@ public:
     UFUNCTION() void Rebuild();
     UPROPERTY(Transient) TObjectPtr<AActor> Geometry;
     int Built = -1;
+    void AddMark(FVector Point, FVector Normal, bool Blast);
+    void ClearMarks();
+    UPROPERTY(Transient) TObjectPtr<UMaterialInterface> ImpactMaterial;
+    TArray<TWeakObjectPtr<UDecalComponent>> Marks;
     void AddVisual(FVector From, FVector To, int Kind);
     void UpdateVisuals(float Dt);
     TArray<Relay::Visual> Visuals;
@@ -128,6 +134,8 @@ public:
     bool bTest = false;
     bool bAuto = false;
     float TestTime = 0;
+    double HopStartX = 0, StraightDistance = 0;
+    int TurnIndex = -1;
     int TestStep = 0;
 };
 
@@ -161,6 +169,8 @@ class URelayMovement : public UCharacterMovementComponent
 public:
     virtual void UpdateCharacterStateBeforeMovement(float Dt) override;
     virtual bool CanDelaySendingMove(const FSavedMovePtr& NewMove) override;
+    virtual bool DoJump(bool bReplayingMoves, float DeltaTime) override;
+    virtual void HandleImpact(const FHitResult& Hit, float TimeSlice, const FVector& MoveDelta) override;
     virtual void SetPostLandedPhysics(const FHitResult& Hit) override;
     virtual void CalcVelocity(float Dt, float Friction, bool bFluid, float Braking) override;
 private:
@@ -187,6 +197,8 @@ public:
     UPROPERTY(Transient) TObjectPtr<USceneComponent> Sidearm;
     UPROPERTY(Transient) TObjectPtr<UStaticMeshComponent> SideFlash;
     UPROPERTY(Transient) TObjectPtr<USceneComponent> Edge;
+    UPROPERTY(Transient) TObjectPtr<UStaticMeshComponent> Forearm;
+    UPROPERTY(Transient) TObjectPtr<UStaticMeshComponent> Cuff;
     UPROPERTY(Transient) TObjectPtr<UStaticMeshComponent> Flash;
     UPROPERTY(Replicated) TObjectPtr<ARunner> Original;
     UPROPERTY(Replicated) bool Replica = false;
@@ -206,7 +218,7 @@ public:
     int ShotKit = 0;
     FString Victim;
     UFUNCTION(Client, Unreliable) void ReportHit(int32 Amount, int32 Direction, const FString& Name, bool Head);
-    int SavedKit=0, SavedShards=0, SavedOrbs=0;
+    int SavedCells=0, SavedKit=0, SavedShards=0, SavedOrbs=0;
     void OtherPower();
     UFUNCTION(Client, Reliable) void ResetControls();
     UPROPERTY(Transient) TArray<TObjectPtr<UStaticMeshComponent>> Plates;
@@ -226,6 +238,7 @@ public:
     UPROPERTY(Replicated) int32 Kit = Relay::Eagle;
     UPROPERTY(Replicated) float FocusAt = 0;
     float EagleSpread(float Clock) const { return FMath::Clamp((FocusAt-Clock)*Relay::BloomRecovery,0.f,Relay::MaxBloom); }
+    UPROPERTY(Replicated) int32 Cells = 0;
     UPROPERTY(Replicated) int32 Shards = 0;
     UPROPERTY(Replicated) int32 Orbs = 0;
     UPROPERTY(Replicated) int32 Charge = 0;
@@ -238,7 +251,7 @@ public:
     UPROPERTY(Replicated) float AnchorUntil = 0;
     UPROPERTY(Transient) TObjectPtr<UStaticMeshComponent> Beacon;
 
-    UFUNCTION(Server, Reliable) void Trigger(bool Down);
+    UFUNCTION(Server, Reliable) void Trigger(bool Down, bool Cancel);
     UFUNCTION(Server, Reliable) void Select(int32 Choice);
     UFUNCTION(Server, Reliable) void Ability(bool Ultimate);
     UFUNCTION(Server, Reliable) void ChooseHero(int32 Choice);
@@ -249,7 +262,8 @@ public:
     bool Foe(const ARunner* Other) const;
     bool HeadOnLine(FVector Start, FVector End, double Radius = 0) const;
     void Hit(int Power, ARunner* Source, bool Head=false, bool Pierce=false);
-    void Pop(FVector Center, ARunner* DirectHead=nullptr);
+    void Pop(FVector Center, ARunner* DirectHead=nullptr, bool JumpShot=false);
+    UFUNCTION(NetMulticast, Unreliable) void SurfaceHit(FVector_NetQuantize10 Point, FVector_NetQuantizeNormal Normal, bool Blast);
     void Shoot();
     void Think(float Dt);
     void Pickup();
@@ -271,6 +285,7 @@ public:
     void Skill();
     void Ultimate();
     bool Firing = false, Hopping = false;
+    float QueuedOrbUntil = -1;
     float JumpBufferedUntil = -1;
     float FireAt = 0, PadAt = 0, ThinkAt = 0, MoveAt = 0, JumpAt = 0;
     FVector Goal = FVector::ZeroVector;
@@ -290,6 +305,7 @@ public:
     ARelayOrb();
     virtual void BeginPlay() override;
     virtual void Tick(float Dt) override;
+    bool JumpShot = false;
     FVector Flight = FVector::ZeroVector;
 };
 

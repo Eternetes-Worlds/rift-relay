@@ -47,7 +47,7 @@ void ARelayPC::FlushPressedKeys()
         P->ConsumeMovementInputVector();
         P->JumpBufferedUntil=-1;
         P->Release();
-        if (IsLocalController() && P->HasActorBegunPlay()) P->FireUp();
+        if (IsLocalController() && P->HasActorBegunPlay()) P->Trigger(false,true);
     }
 }
 
@@ -205,51 +205,107 @@ void URelayMovement::SetPostLandedPhysics(const FHitResult& Hit)
     LandedThisMove=true;
 }
 
-// Integrate heading separately from speed. Reversing a strafe must not blend
-// two opposite velocity vectors through zero. Collisions still use UE sweeps.
+// A low plinth or an uphill lip can add lift if crossed at running speed.
+// Probe at takeoff so the saved move and its server replay use the same geometry.
+bool URelayMovement::DoJump(bool bReplayingMoves, float DeltaTime)
+{
+    const bool Running=IsMovingOnGround() && Velocity.Size2D()>680 && (Velocity | Acceleration)>0;
+    if (!Super::DoJump(bReplayingMoves,DeltaTime)) return false;
+    if (!Running) return true;
+    const FVector Feet=UpdatedComponent->GetComponentLocation()-
+        FVector::UpVector*CharacterOwner->GetCapsuleComponent()->GetScaledCapsuleHalfHeight();
+    // Probe the last 85 ms of approach. Some jump paths pass a zero delta
+    // and client and server may replay different numbers of frames.
+    const FVector Across=Velocity.GetSafeNormal2D()*FMath::Clamp(Velocity.Size2D()*.085,65.,110.);
+    FCollisionQueryParams Query(SCENE_QUERY_STAT(RelayTakeoff),false,CharacterOwner);
+    FHitResult Front, Back;
+    const auto Sample=[&](FHitResult& Out,FVector At)
+    {
+        return GetWorld()->LineTraceSingleByChannel(Out,At+FVector(0,0,40),At-FVector(0,0,45),
+            ECC_WorldStatic,Query) && IsWalkable(Out);
+    };
+    if (Sample(Front,Feet) && Sample(Back,Feet-Across))
+    {
+        const double Rise=Front.ImpactPoint.Z-Back.ImpactPoint.Z;
+        if (Rise>=10 && Rise<=38)
+            Velocity.Z+=FMath::Clamp(Rise*2.7,42.,61.);
+    }
+    return true;
+}
+
+// Near the apex allow a shallow, walkable rim to catch the feet. This is a
+// swept step onto real support, with no second jump off a plain vertical wall.
+void URelayMovement::HandleImpact(const FHitResult& Hit,float TimeSlice,const FVector& MoveDelta)
+{
+    Super::HandleImpact(Hit,TimeSlice,MoveDelta);
+    if (!HasValidData() || !IsFalling() || Hit.bStartPenetrating ||
+        !Hit.GetComponent() || Hit.GetComponent()->GetCollisionObjectType()!=ECC_WorldStatic ||
+        Velocity.Z>300 || Velocity.Z< -240 || Hit.ImpactNormal.Z<-.05) return;
+    const FVector Dir=Acceleration.GetSafeNormal2D();
+    if (Dir.IsNearlyZero() || (Dir | Hit.Normal)>-.22) return;
+    const auto* Capsule=CharacterOwner->GetCapsuleComponent();
+    const double Half=Capsule->GetScaledCapsuleHalfHeight();
+    const double Radius=Capsule->GetScaledCapsuleRadius();
+    const FVector At=UpdatedComponent->GetComponentLocation();
+    const FVector Foot=At-FVector(0,0,Half);
+    const FVector Probe=Foot+Dir*(Radius+5);
+    FCollisionQueryParams Query(SCENE_QUERY_STAT(RelayRim),false,CharacterOwner);
+    FHitResult Rim;
+    if (!GetWorld()->LineTraceSingleByChannel(Rim,Probe+FVector(0,0,53),Probe,ECC_WorldStatic,Query) ||
+        !IsWalkable(Rim)) return;
+    const double Rise=Rim.ImpactPoint.Z-Foot.Z;
+    if (Rise<2 || Rise>51) return;
+    FScopedMovementUpdate Step(UpdatedComponent,EScopedUpdate::DeferredUpdates);
+    FHitResult Block;
+    const FQuat Facing=UpdatedComponent->GetComponentQuat();
+    SafeMoveUpdatedComponent(FVector(0,0,Rise+3),Facing,true,Block);
+    if (!Block.bBlockingHit)
+    {
+        SafeMoveUpdatedComponent(Dir*(Radius+5),Facing,true,Block);
+        FFindFloorResult Top;
+        FindFloor(UpdatedComponent->GetComponentLocation(),Top,false);
+        if (Top.IsWalkableFloor() && Top.FloorDist<5 && Top.HitResult.ImpactPoint.Z>=Rim.ImpactPoint.Z-2)
+        {
+            ProcessLanded(Top.HitResult,0.f,0);
+            return;
+        }
+    }
+    Step.RevertMove();
+}
+
+// Only the portion of a smooth yaw sweep aligned with lateral input adds
+// energy. Steering by itself rotates the velocity without passing through zero.
 FVector Relay::MoveFlat(FVector Flat, FVector Wish, double ViewYaw, double TurnRate, double Dt, double Run, bool Ground)
 {
     const double Speed=Flat.Size2D();
     if (Wish.IsNearlyZero())
         return Ground ? Flat.GetSafeNormal2D()*FMath::Max(0.,Speed-14600.*Dt) : Flat;
-
     const FVector Forward=FRotator(0,ViewYaw,0).Vector();
-    const double SideInput=Forward.X*Wish.Y-Forward.Y*Wish.X;
+    const double Side=Forward.X*Wish.Y-Forward.Y*Wish.X;
     const double Along=Wish|Forward;
-    const bool Strafe=FMath::Abs(SideInput)>.45 && Along>-.35;
-    const double Delta=Speed>1 ? FMath::FindDeltaAngleDegrees(Flat.Rotation().Yaw,Wish.Rotation().Yaw) : 0.;
-    const double Angle=FMath::Abs(Delta);
+    const bool Strafe=FMath::Abs(Side)>.45 && Along>-.35;
+    const double Rate=Strafe ? TurnRate*FMath::Sign(Side) : 0.;
+    const double Sweep=FMath::Clamp(Rate-4.,0.,96.)*(1.-FMath::SmoothStep(135.,300.,Rate));
     if (Ground)
     {
-        if (Speed<Run-.1) return Wish*FMath::Min(Run,Speed+10800.*Dt);
-        // A short, capped push when changing lanes. A held key cannot stack it.
-        if (Strafe && Angle>24.)
-            return Wish*(Speed+FMath::Min(FMath::Max(0.,Run*1.16-Speed),FMath::Min(74.,Angle*1.25)));
-        const double Brake=Strafe ? 135. : 4400.;
-        return Wish*FMath::Max(Run,Speed-Brake*Dt);
+        if (Speed<Run) return Wish*FMath::Min(Run,Speed+10800.*Dt);
+        if (Sweep>0)
+        {
+            const double Limit=Run*1.12;
+            return Wish*(Speed>Limit ? FMath::Max(Limit,Speed-3850.*Dt) :
+                FMath::Min(Limit,Speed+3.*Sweep*Dt));
+        }
+        return Wish*FMath::Max(Run,Speed-3850.*Dt);
     }
-
-    if (Speed<1.) return Wish*FMath::Min(Run,3600.*Dt);
-    if (Strafe)
-    {
-        // A/D work alone. During a coordinated sweep, follow the view as well
-        // as the lateral input. Count arc length only once per movement step.
-        const double SideSign=FMath::Sign(SideInput);
-        const double Sweep=FMath::Clamp(SideSign*TurnRate,0.,160.);
-        const double AimArc=SideSign*Sweep*Dt;
-        const double Offset=FMath::UnwindDegrees(Delta-AimArc);
-        const double SteerRate=(Along>.45 ? 78. : 118.)*(1.-.55*Sweep/160.);
-        const double Steer=FMath::Clamp(Offset,-SteerRate*Dt,SteerRate*Dt);
-        const double AngleGain=FMath::Min(1.,Angle/32.);
-        const double Accel=Speed<Run ? 2950. : 320.*AngleGain+2.55*Sweep;
-        const double Next=Speed+FMath::Min(Accel*Dt,FMath::Max(0.,StrafeLimit-Speed));
-        return Flat.RotateAngleAxis(AimArc+Steer,FVector::UpVector)*(Next/Speed);
-    }
-    if (Along<-.45 && Angle>100.)
-        return Flat+(Wish*FMath::Min(3300.*Dt,Speed+Run));
-    // Straight hops keep momentum. W can bring the path back towards the view.
-    const double Next=Speed+FMath::Min(2050.*Dt,FMath::Max(0.,Run-Speed));
-    return Flat.RotateAngleAxis(FMath::Clamp(Delta,-158.*Dt,158.*Dt),FVector::UpVector)*(Next/Speed);
+    if (Speed<1.) return Wish*FMath::Min(Run,2950.*Dt);
+    const double Delta=FMath::FindDeltaAngleDegrees(Flat.Rotation().Yaw,Wish.Rotation().Yaw);
+    if (Along<-.45 && FMath::Abs(Delta)>100.)
+        return Flat+Wish*FMath::Min(3300.*Dt,Speed+Run);
+    const double Cruise=Speed<Run ? FMath::Min(Run,Speed+2950.*Dt) : Speed;
+    const double Gain=FMath::Min(8.8*Sweep*Dt,FMath::Max(0.,StrafeLimit-Cruise));
+    const double Steer=Strafe ? (Along>.45 ? 54. : 76.) : 158.;
+    const double Arc=FMath::Clamp(Delta,-Steer*Dt,Steer*Dt);
+    return Flat.RotateAngleAxis(Arc,FVector::UpVector)*((Cruise+Gain)/Speed);
 }
 
 void URelayMovement::CalcVelocity(float Dt, float Friction, bool bFluid, float Braking)
@@ -281,8 +337,8 @@ ARunner::ARunner(const FObjectInitializer& Init) :
     AIControllerClass = AAIController::StaticClass();
     AutoPossessAI = EAutoPossessAI::Disabled;
     auto* M = GetCharacterMovement();
-    M->GravityScale = 1.86f;
-    M->JumpZVelocity = 820;
+    M->GravityScale = 1.53f;
+    M->JumpZVelocity = 742;
     M->MaxWalkSpeed = 2180;
     M->MaxAcceleration = 13300;
     M->AirControl = 1.f;
@@ -322,6 +378,7 @@ void ARunner::GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& OutLifetimeP
     DOREPLIFETIME(ARunner, Wins);
     DOREPLIFETIME(ARunner, Kit);
     DOREPLIFETIME_CONDITION(ARunner, FocusAt, COND_OwnerOnly);
+    DOREPLIFETIME(ARunner, Cells);
     DOREPLIFETIME(ARunner, Shards);
     DOREPLIFETIME(ARunner, Orbs);
     DOREPLIFETIME(ARunner, Charge);
@@ -412,8 +469,8 @@ void ARunner::Hop()
     if (Hopping) JumpBufferedUntil=GetWorld()->GetTimeSeconds()+.12f;
 }
 void ARunner::Release() { Hopping = false; StopJumping(); }
-void ARunner::FireDown() { if (Active()) Trigger(true); }
-void ARunner::FireUp() { Trigger(false); }
+void ARunner::FireDown() { if (Active()) Trigger(true,false); }
+void ARunner::FireUp() { Trigger(false,false); }
 void ARunner::First() { if (Active()) Select(Slots[0]); }
 void ARunner::Second() { if (Active()) Select(Slots[1]); }
 void ARunner::Third() { if (Active()) Select(Slots[2]); }
@@ -421,7 +478,7 @@ void ARunner::Fourth() { if (Active()) Select(Slots[3]); }
 void ARunner::Fifth() { if (Active()) Select(Slots[4]); }
 bool ARunner::Owns(int Choice) const
 {
-    return Choice==Blade || Choice==Eagle || Choice==Pulse || (Choice==Fan && Shards>0) || (Choice==Orb && Orbs>0);
+    return Choice==Blade || Choice==Eagle || (Choice==Pulse && Cells>0) || (Choice==Fan && Shards>0) || (Choice==Orb && Orbs>0);
 }
 void ARunner::ScrollKit(int Direction)
 {
@@ -445,16 +502,27 @@ void ARunner::ResetControls_Implementation()
 }
 void ARunner::Skill() { if (Active()) Ability(false); }
 void ARunner::Ultimate() { if (Active()) Ability(true); }
-void ARunner::Trigger_Implementation(bool Down)
+void ARunner::Trigger_Implementation(bool Down, bool Cancel)
 {
     Firing = Down && Active();
-    if (Firing && GetWorld()->GetGameState<ARelayState>()->Now() >= FireAt) Shoot();
+    if (Cancel) QueuedOrbUntil=-1;
+    if (!Firing) return;
+    const float Clock=GetWorld()->GetGameState<ARelayState>()->Now();
+    if (Kit==Orb)
+    {
+        // Consume on the pawn tick after this frame's look input. A short tap
+        // just before cooldown ends survives release, but never a menu flush.
+        if (FireAt<=Clock+.15f) QueuedOrbUntil=FMath::Max(Clock,FireAt)+.10f;
+        return;
+    }
+    if (Clock>=FireAt) Shoot();
     if (Kit==Eagle) Firing=false;
 }
+
 void ARunner::Select_Implementation(int32 Choice)
 {
     if (!Active()) return;
-    if (Owns(Choice)) Kit = Choice;
+    if (Owns(Choice) && Kit!=Choice) { QueuedOrbUntil=-1; Kit=Choice; }
 }
 
 void ARunner::ChooseHero_Implementation(int32 Choice)
@@ -472,6 +540,7 @@ void ARunner::ClearPower()
     {
         Hero=2;
         Kit=SavedKit;
+        Cells=SavedCells;
         Shards=SavedShards;
         Orbs=SavedOrbs;
         SkillAt=AnchorUntil=0;
@@ -514,10 +583,12 @@ void ARunner::Alternative_Implementation()
         }
         if (!Mark) { NotifyPilot(4,0); return; }
         SavedKit=Kit;
+        SavedCells=Cells;
         SavedShards=Shards;
         SavedOrbs=Orbs;
         Hero=Mark->Hero;
         Kit=Mark->Kit;
+        Cells=Mark->Cells;
         Shards=Mark->Shards;
         Orbs=Mark->Orbs;
         SkillAt=AnchorUntil=0;
@@ -569,6 +640,7 @@ void ARunner::Ability_Implementation(bool Ult)
             P->Hero=P->NextHero=Hero;
             P->Alias=Alias+TEXT(" / II");
             P->Kit=Kit;
+            P->Cells=Cells;
             P->Shards=Shards;
             P->Orbs=Orbs;
             P->UltEnd=Clock+16;
@@ -657,6 +729,7 @@ void ARunner::Tick(float Dt)
     if (Bot && S->bTest) return;
     if (Bot) Think(Dt);
     if (!Replica) Pickup();
-    if (Firing && (Bot || Kit!=Eagle) && S->Now() >= FireAt) Shoot();
+    const bool Tap=Kit==Orb && QueuedOrbUntil>=S->Now();
+    if ((Tap || (Firing && (Bot || Kit!=Eagle))) && S->Now() >= FireAt) Shoot();
     if (GetActorLocation().Z < -400) { HP = 0; S->Frag(this, this); }
 }

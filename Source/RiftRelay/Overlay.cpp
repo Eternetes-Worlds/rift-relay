@@ -77,7 +77,7 @@ void ARelayHUD::MenuPanel(ARelayPC* PC)
         DrawTexture(Logo,X*ScaleUI,Y*ScaleUI,480*ScaleUI,150*ScaleUI,0,.222f,1,.556f);
     else Label(TEXT("RIFT  /  RELAY"),X+26,Y+32,54,White);
     Box(X,Y+148,480,1,Fade(Ice,.45f));
-    Label(TEXT("V E R S U S    /    04"),X+16,Y+153,16,Ice);
+    Label(TEXT("V E R S U S    /    05"),X+16,Y+153,16,Ice);
     Label(PC->GetNetMode()==NM_Standalone ? TEXT("ЛОКАЛЬНЫЙ МАТЧ") : PC->HasAuthority()?TEXT("LAN    /    СЕРВЕР"):TEXT("LAN    /    ИГРОК"),X+463,Y+153,15,Pale,1);
     const bool Full=GetWorld()->GetGameViewport() && GetWorld()->GetGameViewport()->IsFullScreenViewport();
     const FString Captions[]={TEXT("Режим"),TEXT("Арена"),TEXT("Герой"),TEXT("Боты"),Survival(PC->Rule)?TEXT("Побед до конца"):TEXT("Фраги до победы"),
@@ -285,7 +285,7 @@ void ARelayHUD::Overlay(ARelayState* S, ARunner* P)
     Box(196,H-48,80,7,Deep); Box(196,H-48,.80*P->Armor,7,Side(0));
     Box(W-320,H-117,290,87,Fade(Night,.94f));
     Label(KitName(P->Kit),W-305,H-106,P->Kit==Eagle ? 26 : 31,White);
-    Label(P->Kit==Orb?Number(P->Orbs):P->Kit==Fan?Number(P->Shards):TEXT("--"),W-47,H-107,30,Sun,1);
+    Label(P->Kit==Orb?Number(P->Orbs):P->Kit==Fan?Number(P->Shards):P->Kit==Pulse?Number(P->Cells):TEXT("--"),W-47,H-107,30,Sun,1);
     const TCHAR* Keys[] = {TEXT("1  ED"),TEXT("2  DE"),TEXT("3  PR"),TEXT("4  PL"),TEXT("5  NV")};
     for (int i=0;i<SlotCount;++i)
     {
@@ -500,8 +500,8 @@ void ARelayHUD::DrawHUD()
                 if (Frame==25)
                 {
                     PC->SetControlRotation((Bot->GetActorLocation()-P->GetActorLocation()-FVector(0,0,5)).Rotation());
-                    P->Trigger(true);
-                    P->Trigger(false);
+                    P->Trigger(true,false);
+                    P->Trigger(false,false);
                     UE_LOG(LogTemp,Display,TEXT("RR PREVIEW head=%d hp=%d"),int(P->HeadMark),Bot->HP);
                 }
                 if (Frame==27) P->Pop(P->GetActorLocation()+FVector(830,0,-58));
@@ -509,7 +509,47 @@ void ARelayHUD::DrawHUD()
             }
             Frame++;
         }
-        else if (Frame==31) FPlatformMisc::RequestExit(false);
+        else if (Frame==31)
+        {
+            P->SetActorLocation({-2160,-270,94});
+            PC->SetControlRotation(FRotator(-14,-90,0));
+            P->First();
+            NextShot=Time+.5;
+            Frame++;
+        }
+        else if (Frame>=32 && Time>=NextShot)
+        {
+            switch (Frame++)
+            {
+            case 32:
+                P->Shoot();
+                NextShot=Time+.14;
+                break;
+            case 33:
+                FScreenshotRequest::RequestScreenshot(FPaths::ProjectSavedDir()/TEXT("Slash.png"),true,false);
+                NextShot=Time+.4;
+                break;
+            case 34:
+                P->Second();
+                PC->SetControlRotation(FRotator(-4,-104,0));
+                P->Shoot();
+                NextShot=Time+.4;
+                break;
+            case 35:
+                P->Orbs=3;
+                P->Fifth();
+                PC->SetControlRotation(FRotator(2,-83,0));
+                P->Shoot();
+                NextShot=Time+1.25;
+                break;
+            case 36:
+                FScreenshotRequest::RequestScreenshot(FPaths::ProjectSavedDir()/TEXT("Marks.png"),true,false);
+                NextShot=Time+.2;
+                break;
+            default:
+                FPlatformMisc::RequestExit(false);
+            }
+        }
     }
 #endif
 }

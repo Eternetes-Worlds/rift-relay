@@ -122,12 +122,19 @@ void ARunner::BuildModel()
     Vanes.Add(Put(Hand,2,{12,0,1},{15,15,7},Metal,FRotator(90,0,0)));
     Vanes.Add(Put(Hand,2,{11,0,1},{15.5,15.5,3},Ink(0xff5022)*3,FRotator(90,0,0),true));
     Flash=Put(Hand,1,{25,0,1.5},{17,6,6},Light,Zero,true);
-    Put(Edge,1,{-5,1,-7},{20,11,12},Metal);
-    Put(Edge,2,{0,0,-1},{5,5,21},Black,FRotator(25,0,0));
-    Put(Edge,0,{-3,0,6},{14,4,2},Gold,FRotator(25,0,0));
-    Put(Edge,0,{-7,0,15},{6,1.8,20},Shell,FRotator(23,0,0));
-    Put(Edge,0,{-8,0,16},{2,2,23},Light,FRotator(14,0,0),true);
-    Put(Edge,3,{-11,0,26},{6,1.8,9},Shell,FRotator(23,0,0));
+    // Wrist, glove, fingers and a faceted blade share a pivot at the palm.
+    Forearm=Put(Edge,1,{},{32,11,11},Metal);
+    Cuff=Put(Edge,2,{},{11,11,3.8},Gold);
+    Put(Edge,1,{-2,1,-1},{13,11,14},Black,FRotator(15,-7,0));
+    Put(Edge,2,{0,0,-1},{4.6,4.6,18},Metal);
+    for (int i=0;i<4;++i)
+        Put(Edge,1,{2,-2.,3.-i*2.35},{6,5.5,2.7},Metal,FRotator(-9,-12,0));
+    Put(Edge,1,{-.7,-3,2.5},{8,4,4},Metal,FRotator(22,-12,-12));
+    Put(Edge,0,{0,0,6},{7,8,1.6},Gold);
+    Put(Edge,0,{0,0,16.5},{2.4,4.4,19.5},Metal);
+    Put(Edge,0,{0,-2.1,16.5},{2.55,.75,19.4},Shell);
+    Put(Edge,0,{-1.24,.75,16},{.22,.55,15},Light,Zero,true);
+    Put(Edge,3,{0,.2,29.3},{2.5,4.8,7.5},Shell,FRotator(0,0,5));
     Beacon = Shape(this,nullptr,2,{},FVector(84,84,8),Light,Zero,true);
     Beacon->SetVisibility(false);
 }
@@ -221,7 +228,16 @@ void ARunner::Animate(float Dt)
         FVector(-8*Flinch-52*Fall,Lean*18*Fall,-5*Flinch-86*Fall*Fall+24*Fall*Scale),FVector(Scale)));
     if (BladeGrip->IsVisible()!=(LastKit==Blade)) BladeGrip->SetVisibility(LastKit==Blade,true);
     if (Grip->IsVisible()!=(LastKit!=Blade)) Grip->SetVisibility(LastKit!=Blade,true);
-    if (LastKit==Blade) BladeGrip->SetRelativeRotation(FRotator(42-75*Dip-55*Kick,-4-38*Kick,15*Dip));
+    // Wind up, cut across the view, then roll the wrist back into guard.
+    const float Age=ShotKit==Blade ? float(GetWorld()->TimeSeconds-ShotAt) : 1.f;
+    const float Wind=FMath::SmoothStep(0.f,.055f,Age)*(1-FMath::SmoothStep(.055f,.14f,Age));
+    const float Cut=FMath::SmoothStep(.045f,.17f,Age)*(1-FMath::SmoothStep(.19f,.36f,Age));
+    const float Reach=FMath::Sin(PI*FMath::Clamp((Age-.025f)/.22f,0.f,1.f));
+    if (LastKit==Blade)
+    {
+        BladeGrip->SetRelativeRotation(FRotator(48-75*Dip+24*Wind-62*Cut,6+31*Wind-67*Cut,-38*Reach));
+        BladeGrip->SetRelativeLocation(FVector(32+14*Reach,14-24*Cut,13+17*Wind-7*Cut));
+    }
     Grip->SetRelativeRotation(FRotator(-56*Dip-25*Fall+11*Kick,8*Dip,14*Dip));
     Grip->SetRelativeScale3D(
         LastKit==Eagle ? FVector(.68,.57,.72) : LastKit==Orb ? FVector(1.05,1.48,1.48) : LastKit==Fan ? FVector(.91,1.6,1) : FVector::OneVector);
@@ -237,8 +253,24 @@ void ARunner::Animate(float Dt)
             FVector(34-4.8*Lift-7*Dip,12+.52*Swing+6*Dip,-13+1.6*Lift+.54*FMath::Abs(Swing)-26*Dip)));
     }
     if (BladeOut)
-        Edge->SetRelativeTransform(FTransform(FRotator(-22+Kick*46-44*Dip,6-Kick*35+15*Dip,12+Swing*4+33*Dip),
-            FVector(39+Kick*9-10*Dip,19-22*Kick+.8*Swing+9*Dip,-19+.9*FMath::Abs(Swing)-55*Dip)));
+    {
+        const double Bob=GetCharacterMovement()->IsMovingOnGround() ? Swing : 0.;
+        const double Lift=FMath::Clamp(GetVelocity().Z/740.,-1.,1.);
+        const auto Wrist=FRotator(-8-13*Wind-42*Reach+34*Cut+35*Dip,
+            -7+18*Wind-34*Cut,12+Bob*2+21*Wind-44*Reach-24*Cut+16*Dip);
+        const FVector Palm(39-4*Wind+13*Reach-5*Dip,17+1.15*Bob+5*Wind-32*Cut+8*Dip,
+            -18+.75*FMath::Abs(Bob)-1.9*Lift+9*Wind+10*Reach-3*Cut-46*Dip);
+        Edge->SetRelativeTransform(FTransform(Wrist,Palm));
+        // The elbow stays low on the right while the wrist rolls through the cut.
+        const FVector Elbow=Wrist.UnrotateVector(FVector(15,26,-32-44*Dip)-Palm);
+        const FVector Glove(-2,1,-1);
+        const FVector Arm=Elbow-Glove;
+        Forearm->SetRelativeTransform(FTransform(Arm.Rotation(),Glove+.49*Arm,
+            FVector((Arm.Size()+4.)/100.,.115,.115)));
+        FRotator Band=Arm.Rotation();
+        Band.Pitch-=90.;
+        Cuff->SetRelativeLocationAndRotation(Glove+Arm.GetSafeNormal()*8.5,Band);
+    }
     if (Local)
     {
         const float Recoil=Kick*Kick*(ShotKit==0 ? .64f : 1.3f);

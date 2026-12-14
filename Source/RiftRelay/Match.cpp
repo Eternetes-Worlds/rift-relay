@@ -200,7 +200,8 @@ void ARelayState::Respawn(ARunner* P)
     P->ClearPower();
     if (!P->Bot && P->HasActorBegunPlay()) P->ResetControls();
     P->HP = 100;
-    P->Armor = P->Shards = P->Orbs = 0;
+    P->Armor = P->Shards = P->Orbs = P->Cells = 0;
+    P->QueuedOrbUntil = -1;
     P->Kit = Eagle;
     P->FocusAt = 0;
     P->Hero = P->NextHero;
@@ -302,6 +303,7 @@ void ARelayState::Tick(float Dt)
 {
     Super::Tick(Dt);
     UpdateVisuals(Dt);
+    if (Phase!=Live && !Marks.IsEmpty()) ClearMarks();
     const float Clock = Now();
     for (int i = 0; i < Tokens.Num(); ++i)
     {
@@ -375,7 +377,7 @@ void ARelayState::Tick(float Dt)
                 PC->InputKey(FInputKeyEventArgs::CreateSimulated(EKeys::SpaceBar,IE_Pressed,1.f));
                 TestStep++;
             }
-            // Alternate without moving the mouse in the clear central lane.
+            // Alternate coordinated turns in the clear central lane.
             if (P && TestStep>=2 && TestStep<=9 && Playing>.91+(TestStep-2)*.14)
             {
                 const bool RightSide=TestStep%2==0;
@@ -385,6 +387,11 @@ void ARelayState::Tick(float Dt)
                 if (TestStep==2 || TestStep==6)
                     UE_LOG(LogTemp,Display,TEXT("RR NETWORK STRAFE step=%d speed=%.1f"),TestStep,P->GetVelocity().Size2D());
                 TestStep++;
+            }
+            if (P && TestStep>=3 && TestStep<=10 && Playing<=2.05)
+            {
+                const double Turn=TestStep%2 ? 52. : -52.;
+                PC->SetControlRotation(PC->GetControlRotation()+FRotator(0,Turn*Dt,0));
             }
             if (P && TestStep==10 && Playing>2.05)
             {

@@ -95,7 +95,14 @@ void ARelayState::TestTick()
             Expect(A->Charge==25 && BackAt.Last()>Now(),TEXT("central charge"));
             Expect(A->Kit==Eagle,TEXT("default sidearm"));
             A->Fourth();
-            Expect(A->Kit==Pulse,TEXT("slot 4 Pulse"));
+            Expect(A->Kit==Eagle && !A->Owns(Pulse),TEXT("slot 4 unavailable on spawn"));
+            const int RapidIndex=Items().IndexOfByPredicate([](const Spot& Item){return Item.Kind==Rapid;});
+            A->SetActorLocation(Items()[RapidIndex].Floor+FVector(0,0,94));
+            A->Pickup();
+            Expect(A->Kit==Pulse && A->Cells==60 && BackAt[RapidIndex]>Now(),TEXT("Pulse pickup and cooldown"));
+            A->Second();
+            A->Fourth();
+            Expect(A->Kit==Pulse,TEXT("slot 4 after pickup"));
             A->SetActorLocation(Items()[7].Floor+FVector(0,0,94));
             A->Pickup();
             Expect(A->Kit==Fan && A->Shards==12 && A->Message==TEXT("PRISM"),TEXT("Prism pickup feedback"));
@@ -103,7 +110,7 @@ void ARelayState::TestTick()
             A->Pickup();
             Expect(A->Kit == Orb && A->Orbs == 8,TEXT("shared Nova"));
             A->Pop(Items()[0].Floor+FVector(0,0,10));
-            Expect(A->GetCharacterMovement()->PendingLaunchVelocity.Z > 900,TEXT("blast jump"));
+            Expect(A->GetCharacterMovement()->PendingLaunchVelocity.Z < 380,TEXT("no free blast jump"));
             A->Charge = 100;
             A->Ability(true);
             Expect(A->Charge == 0 && A->UltEnd > Now(),TEXT("ultimate"));
@@ -282,11 +289,12 @@ void ARelayState::TestTick()
         {
             Expect(A->Kit==Eagle && A->FocusAt==0,TEXT("respawn sidearm ready"));
             A->Cycle();
-            Expect(A->Kit==Pulse,TEXT("scroll skips empty Prism"));
-            A->Cycle();
-            Expect(A->Kit==Blade,TEXT("scroll wraps past empty Nova"));
+            Expect(A->Kit==Blade && !A->Cells,TEXT("respawn clears Pulse and scroll skips missing slots"));
             A->Reverse();
-            Expect(A->Kit==Pulse,TEXT("reverse wraps to Pulse"));
+            Expect(A->Kit==Eagle,TEXT("reverse wraps to sidearm"));
+            A->Cells=60;
+            A->Cycle();
+            Expect(A->Kit==Pulse,TEXT("scroll selects owned Pulse"));
             A->Shards=A->Orbs=10;
             A->Third();
             Expect(A->Kit==Fan,TEXT("slot 3 Prism"));
@@ -363,13 +371,13 @@ void ARelayState::TestTick()
             TestTime=Now()+.09f;
             break;
         case 23:
-            Expect(A->GetVelocity().Size2D()>RunSpeed && A->GetVelocity().Y>900,TEXT("ground lateral push"));
+            Expect(FMath::IsNearlyEqual(A->GetVelocity().Size2D(),RunSpeed,1.) && A->GetVelocity().Y>900,TEXT("ground lateral at base speed"));
             // Overlap the two keys, as happens during a quick change of side.
             Key(EKeys::A,true);
             TestTime=Now()+.09f;
             break;
         case 24:
-            Expect(A->GetVelocity().Size2D()>RunSpeed+65 && A->GetVelocity().Y< -900,TEXT("ground A/D reversal without braking"));
+            Expect(FMath::IsNearlyEqual(A->GetVelocity().Size2D(),RunSpeed,1.) && A->GetVelocity().Y< -900,TEXT("ground A/D reversal at base speed"));
             Key(EKeys::A,false);
             Key(EKeys::D,false);
             Key(EKeys::W,true);
@@ -396,32 +404,43 @@ void ARelayState::TestTick()
             const bool RightSide=TestStep%2==0;
             Key(RightSide?EKeys::D:EKeys::A,false);
             Key(RightSide?EKeys::A:EKeys::D,true);
-            Expect(A->GetVelocity().Size2D()>RunSpeed+24*(TestStep-27),TEXT("A/D gains without mouse or W"));
+            Expect(FMath::IsNearlyEqual(A->GetVelocity().Size2D(),RunSpeed,1.),TEXT("A/D alone never adds speed"));
             TestTime=Now()+.13f;
             break;
         }
         case 35:
         {
             UE_LOG(LogTemp,Display,TEXT("RR CONTROL alternating=%.1f z=%.1f"),A->GetVelocity().Size2D(),A->GetActorLocation().Z);
-            Expect(A->GetVelocity().Size2D()>RunSpeed+275 && A->GetActorLocation().Z>160,TEXT("short strafe carry over landing"));
+            Expect(FMath::IsNearlyEqual(A->GetVelocity().Size2D(),RunSpeed,1.) && A->GetActorLocation().Z>160,TEXT("neutral carry through landing"));
             Key(EKeys::D,false);
             Key(EKeys::SpaceBar,false);
             for (int FPS : {30,60,120,165})
             {
-                FVector V(RunSpeed,0,0);
+                FVector Normal(RunSpeed,0,0),V=Normal,Wrong=Normal,Flick=Normal;
+                double Yaw=0, Travel=0;
                 for (int n=0; n<FPS*5; ++n)
                 {
-                    const double Sign=(n*6/FPS)%2==0 ? 1. : -1.;
-                    V=MoveFlat(V,FVector(0,Sign,0),0,0,1./FPS,RunSpeed,false);
+                    const double Sign=(n*4/FPS)%2==0 ? 1. : -1.;
+                    Yaw+=Sign*57./FPS;
+                    const auto Wish=FRotator(0,Yaw+Sign*90,0).Vector();
+                    Normal=MoveFlat(Normal,Wish,Yaw,0,1./FPS,RunSpeed,false);
+                    Wrong=MoveFlat(Wrong,Wish,Yaw,-Sign*57.,1./FPS,RunSpeed,false);
+                    Flick=MoveFlat(Flick,Wish,Yaw,Sign*480.,1./FPS,RunSpeed,false);
+                    V=MoveFlat(V,Wish,Yaw,Sign*57.,1./FPS,RunSpeed,false);
+                    if (n<FPS) Travel+=V.X/FPS;
                 }
-                Expect(FMath::IsNearlyEqual(V.Size2D(),StrafeLimit,.1),TEXT("alternating cap at multiple frame rates"));
+                Expect(FMath::IsNearlyEqual(V.Size2D(),StrafeLimit,.1),TEXT("coordinated cap across frame rates"));
+                Expect(FMath::IsNearlyEqual(Normal.Size2D(),RunSpeed,.1) && FMath::IsNearlyEqual(Wrong.Size2D(),RunSpeed,.1)
+                    && FMath::IsNearlyEqual(Flick.Size2D(),RunSpeed,.1),TEXT("no bonus for fixed view, wrong turn or flick"));
+                Expect(Travel>RunSpeed*1.12,TEXT("coordinated hop covers more forward distance"));
+                UE_LOG(LogTemp,Display,TEXT("RR CONTROL fps=%d strafe_dist=%.1f run_dist=%.1f"),FPS,Travel,RunSpeed);
             }
             TestTime=Now()+.22f;
             break;
         }
         case 36:
         {
-            if (A->GetVelocity().Z> -650 && Now()<TestTime+.50f) { TestStep=36; break; }
+            if (A->GetVelocity().Z> -650 && Now()<TestTime+.68f) { TestStep=36; break; }
             Expect(A->GetCharacterMovement()->IsFalling(),TEXT("tap before landing"));
             A->Hop();
             A->Release();
@@ -431,6 +450,157 @@ void ARelayState::TestTick()
         case 37:
         {
             Expect(A->GetVelocity().Z>200 && !A->Hopping && A->JumpBufferedUntil<0,TEXT("buffer consumes one early tap"));
+            GM->BeginMatch(DM,3,50,5,0,0);
+            SetPhase(Live,300);
+            BackAt.Init(Now()+60,Items().Num());
+            TestTime=Now()+.18f;
+            break;
+        }
+        case 38:
+        {
+            A->Orbs=3;
+            A->Fifth();
+            PC->SetControlRotation(FRotator(-89,0,0));
+            Key(EKeys::LeftMouseButton,true);
+            Key(EKeys::LeftMouseButton,false);
+            TestTime=Now()+.17f;
+            break;
+        }
+        case 39:
+        {
+            UE_LOG(LogTemp,Display,TEXT("RR CONTROL ground_nova z=%.1f hp=%d ammo=%d"),A->GetActorLocation().Z,A->HP,A->Orbs);
+            Expect(A->Orbs==2 && A->GetActorLocation().Z>93 && A->GetActorLocation().Z<140 && A->HP<=80,TEXT("standing Nova hops slightly"));
+            Expect(Marks.Num()>0,TEXT("blast leaves a mark"));
+            TestTime=Now()+.50f;
+            break;
+        }
+        case 40:
+            A->HP=100;
+            Key(EKeys::SpaceBar,true);
+            TestTime=Now()+.055f;
+            break;
+        case 41:
+            Key(EKeys::SpaceBar,false);
+            Key(EKeys::LeftMouseButton,true);
+            Key(EKeys::LeftMouseButton,false);
+            TestTime=Now()+.4f;
+            break;
+        case 42:
+        {
+            UE_LOG(LogTemp,Display,TEXT("RR CONTROL jump_nova z=%.1f hp=%d ammo=%d"),A->GetActorLocation().Z,A->HP,A->Orbs);
+            Expect(A->Orbs==1 && A->GetActorLocation().Z>415 && A->HP>80 && A->HP<100,TEXT("early rocket tap gives lift and reduced damage"));
+            GM->BeginMatch(DM,3,50,5,0,0);
+            SetPhase(Live,300);
+            BackAt.Init(Now()+60,Items().Num());
+            A->SetActorLocation({1150,950,94});
+            A->First();
+            PC->SetControlRotation(FRotator::ZeroRotator);
+            Key(EKeys::W,true);
+            TestTime=Now()+.13f;
+            break;
+        }
+        case 43:
+            Key(EKeys::SpaceBar,true);
+            TestTime=Now()+1.12f;
+            break;
+        case 44:
+        {
+            UE_LOG(LogTemp,Display,TEXT("RR CONTROL shelf %s"),*A->GetActorLocation().ToString());
+            Expect(A->GetActorLocation().Z>525 && A->GetActorLocation().X>1935,TEXT("catch inner shelf and jump onto tower"));
+            Key(EKeys::W,false);
+            Key(EKeys::SpaceBar,false);
+            GM->BeginMatch(DM,3,50,5,0,0);
+            SetPhase(Live,300);
+            BackAt.Init(Now()+60,Items().Num());
+            A->SetActorLocation({2160,2220,94});
+            A->First();
+            PC->SetControlRotation(FRotator(0,-90,0));
+            TestTime=Now()+.1f;
+            break;
+        }
+        case 45:
+            Key(EKeys::W,true);
+            TestTime=Now()+.14f;
+            break;
+        case 46:
+            UE_LOG(LogTemp,Display,TEXT("RR CONTROL sill run %s %.1f"),*A->GetActorLocation().ToString(),A->GetVelocity().Size2D());
+            Key(EKeys::SpaceBar,true);
+            TestTime=Now()+.65f;
+            break;
+        case 47:
+        {
+            UE_LOG(LogTemp,Display,TEXT("RR CONTROL sill %s"),*A->GetActorLocation().ToString());
+            Expect(A->GetActorLocation().Z>348,TEXT("running takeoff across a low plinth reaches high lip"));
+            Key(EKeys::W,false);
+            Key(EKeys::SpaceBar,false);
+            A->Cells=1;
+            A->Fourth();
+            PC->SetControlRotation(FRotator(-89,0,0));
+            A->Shoot();
+            Expect(A->Kit==Eagle && !A->Owns(Pulse) && !Marks.IsEmpty(),TEXT("Pulse final shot returns sidearm and marks floor"));
+            ClearMarks();
+            Expect(Marks.IsEmpty(),TEXT("no stale marks"));
+            TestTime=Now()+.1f;
+            break;
+        }
+        case 48:
+        case 51:
+        {
+            GM->BeginMatch(DM,3,50,5,0,0);
+            SetPhase(Live,300);
+            BackAt.Init(Now()+60,Items().Num());
+            for (auto* Bot : Roster())
+                if (Bot->Bot) Bot->ThinkAt=Bot->MoveAt=1.e6f;
+            PC->SetControlRotation(FRotator::ZeroRotator);
+            Key(EKeys::W,true);
+            TestTime=Now()+.32f;
+            break;
+        }
+        case 49:
+        case 52:
+            Expect(FMath::IsNearlyEqual(A->GetVelocity().Size2D(),RunSpeed,1.),TEXT("same hop entry speed"));
+            HopStartX=A->GetActorLocation().X;
+            TurnIndex=-1;
+            Key(EKeys::SpaceBar,true);
+            TestTime=Now();
+            break;
+        case 50:
+        case 53:
+        {
+            const bool Turning=TestStep==54;
+            const double Elapsed=Now()-TestTime;
+            if (Elapsed<1.3 && (Elapsed<.1 || A->GetCharacterMovement()->IsFalling()))
+            {
+                if (A->GetCharacterMovement()->IsFalling())
+                {
+                    if (TurnIndex<0) Key(EKeys::SpaceBar,false);
+                    const int Step=FMath::FloorToInt(Elapsed*4.);
+                    if (Turning)
+                    {
+                        if (Step!=TurnIndex)
+                        {
+                            Key(TurnIndex<0 ? EKeys::W : Step%2 ? EKeys::D : EKeys::A,false);
+                            Key(Step%2 ? EKeys::A : EKeys::D,true);
+                        }
+                        PC->SetControlRotation(PC->GetControlRotation()+
+                            FRotator(0,(Step%2 ? -57. : 57.)*GetWorld()->GetDeltaSeconds(),0));
+                    }
+                    TurnIndex=Step;
+                }
+                --TestStep;
+                break;
+            }
+            Expect(TurnIndex>=0 && Elapsed<1.3,TEXT("hop landed in clear lane"));
+            const double Distance=A->GetActorLocation().X-HopStartX;
+            for (const auto& K : {EKeys::W,EKeys::A,EKeys::D,EKeys::SpaceBar}) Key(K,false);
+            if (!Turning)
+            {
+                StraightDistance=Distance;
+                TestTime=Now()+.1f;
+                break;
+            }
+            UE_LOG(LogTemp,Display,TEXT("RR CONTROL actual hop straight=%.1f turning=%.1f"),StraightDistance,Distance);
+            Expect(StraightDistance>850 && Distance>StraightDistance*1.12,TEXT("longer coordinated jump in world"));
             UE_LOG(LogTemp, Display, TEXT("RR TEST COMPLETE"));
             bTest = false;
             FPlatformMisc::RequestExit(false);
