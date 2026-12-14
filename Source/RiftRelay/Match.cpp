@@ -200,7 +200,9 @@ void ARelayState::Respawn(ARunner* P)
     P->ClearPower();
     if (!P->Bot && P->HasActorBegunPlay()) P->ResetControls();
     P->HP = 100;
-    P->Armor = P->Shards = P->Orbs = P->Kit = 0;
+    P->Armor = P->Shards = P->Orbs = 0;
+    P->Kit = Eagle;
+    P->FocusAt = 0;
     P->Hero = P->NextHero;
     P->Firing = P->Hopping = false;
     P->ReturnAt = P->SkillAt = P->UltEnd = P->FireAt = P->AnchorUntil = 0;
@@ -334,12 +336,20 @@ void ARelayState::Tick(float Dt)
         {
             for (auto* Other : Roster())
             {
-                if (Other->Bot || Other->IsLocallyControlled() || !Other->GetCharacterMovement()->IsFalling()) continue;
+                if (Other->Bot || Other->IsLocallyControlled()) continue;
+                if (!TestStep)
+                {
+                    // Start both pilots at their round spawns, not a random late-join route.
+                    TestStep=1;
+                    NewRound();
+                    break;
+                }
+                if (!Other->GetCharacterMovement()->IsFalling()) continue;
                 if (Elapsed>TestTime)
                 {
                     TestTime=Elapsed+.20f;
-                    UE_LOG(LogTemp,Display,TEXT("RR NETWORK HOST airborne=%.1f yaw=%.1f"),
-                        Other->GetVelocity().Size2D(),Other->GetActorRotation().Yaw);
+                    UE_LOG(LogTemp,Display,TEXT("RR NETWORK HOST airborne=%.1f x=%.0f y=%.0f"),
+                        Other->GetVelocity().Size2D(),Other->GetActorLocation().X,Other->GetActorLocation().Y);
                 }
             }
             if (Elapsed>42) FPlatformMisc::RequestExit(false);
@@ -350,39 +360,41 @@ void ARelayState::Tick(float Dt)
             auto* P = PC ? Cast<ARunner>(PC->GetPawn()) : nullptr;
             if (P && Phase == Live && !TestStep && Elapsed > 1)
             {
+                TestTime=Elapsed;
+                PC->InputKey(FInputKeyEventArgs::CreateSimulated(EKeys::LeftMouseButton,IE_Pressed,1.f));
                 PC->InputKey(FInputKeyEventArgs::CreateSimulated(EKeys::W,IE_Pressed,1.f));
                 PC->InputKey(FInputKeyEventArgs::CreateSimulated(EKeys::E,IE_Pressed,1.f));
                 TestStep++;
             }
-            if (P && TestStep==1 && Elapsed>1.8)
+            const double Playing=Elapsed-TestTime;
+            if (P && TestStep==1 && Playing>.8)
             {
+                UE_LOG(LogTemp,Display,TEXT("RR NETWORK EAGLE selected=%d fired=%d recovered=%d"),
+                    int(P->Kit==Eagle),int(P->FocusAt>0),int(P->EagleSpread(Now())==0));
+                PC->InputKey(FInputKeyEventArgs::CreateSimulated(EKeys::LeftMouseButton,IE_Released,0.f));
                 PC->InputKey(FInputKeyEventArgs::CreateSimulated(EKeys::SpaceBar,IE_Pressed,1.f));
-                PC->InputKey(FInputKeyEventArgs::CreateSimulated(EKeys::D,IE_Pressed,1.f));
                 TestStep++;
             }
-            if (P && TestStep==2)
+            // Alternate without moving the mouse in the clear central lane.
+            if (P && TestStep>=2 && TestStep<=9 && Playing>.91+(TestStep-2)*.14)
             {
-                PC->SetControlRotation(PC->GetControlRotation()+FRotator(0,40*Dt,0));
-                if (Elapsed>2.42)
-                {
-                    UE_LOG(LogTemp,Display,TEXT("RR NETWORK RIGHT speed=%.1f"),P->GetVelocity().Size2D());
-                    PC->InputKey(FInputKeyEventArgs::CreateSimulated(EKeys::D,IE_Released,0.f));
-                    PC->InputKey(FInputKeyEventArgs::CreateSimulated(EKeys::A,IE_Pressed,1.f));
-                    TestStep++;
-                }
+                const bool RightSide=TestStep%2==0;
+                const FKey OldKey=TestStep==2 ? EKeys::W : RightSide ? EKeys::A : EKeys::D;
+                PC->InputKey(FInputKeyEventArgs::CreateSimulated(OldKey,IE_Released,0.f));
+                PC->InputKey(FInputKeyEventArgs::CreateSimulated(RightSide?EKeys::D:EKeys::A,IE_Pressed,1.f));
+                if (TestStep==2 || TestStep==6)
+                    UE_LOG(LogTemp,Display,TEXT("RR NETWORK STRAFE step=%d speed=%.1f"),TestStep,P->GetVelocity().Size2D());
+                TestStep++;
             }
-            else if (P && TestStep==3)
+            if (P && TestStep==10 && Playing>2.05)
             {
-                PC->SetControlRotation(PC->GetControlRotation()+FRotator(0,-40*Dt,0));
-                if (Elapsed>3.1)
-                {
-                    UE_LOG(LogTemp,Display,TEXT("RR NETWORK MOVE speed=%.1f server_dash=%d"),P->GetVelocity().Size2D(),int(P->SkillAt > 0));
-                    for (auto Key : {EKeys::A,EKeys::W,EKeys::SpaceBar})
-                        PC->InputKey(FInputKeyEventArgs::CreateSimulated(Key,IE_Released,0.f));
-                    TestStep++;
-                }
+                UE_LOG(LogTemp,Display,TEXT("RR NETWORK MOVE speed=%.1f server_dash=%d head=%d dealt=%d"),
+                    P->GetVelocity().Size2D(),int(P->SkillAt>0),int(P->HeadMark),P->Dealt);
+                for (auto Key : {EKeys::A,EKeys::D,EKeys::W,EKeys::SpaceBar})
+                    PC->InputKey(FInputKeyEventArgs::CreateSimulated(Key,IE_Released,0.f));
+                TestStep++;
             }
-            if (Elapsed > 5)
+            if ((TestStep && Playing>4) || Elapsed>15)
             {
                 UE_LOG(LogTemp,Display,TEXT("RR NETWORK CLIENT phase=%d rule=%d arena=%d pilots=%d items=%d pawn=%s"),Phase,Rule,Built,Roster().Num(),BackAt.Num(),P ? *P->Alias : TEXT("missing"));
                 FPlatformMisc::RequestExit(false);

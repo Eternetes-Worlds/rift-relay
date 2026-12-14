@@ -52,7 +52,7 @@ void ARelayState::UpdateVisuals(float Dt)
         const float T=V.Age;
         V.Age+=Dt;
         const int Kind=V.Kind;
-        const bool Line=Kind==Tracer || Kind==Spread || Kind==Pellet;
+        const bool Line=Kind==Tracer || Kind==Spread || Kind==Pellet || Kind==EagleTrace;
         const bool Blast=Kind==Explosion, Out=Kind==Elimination, Hit=Kind==Impact;
         const float Life=Line?.065f : Blast?.68f : Out?.60f : Hit?.19f : .32f;
         if (T>=Life)
@@ -65,8 +65,8 @@ void ARelayState::UpdateVisuals(float Dt)
         if (Line)
         {
             const FVector Travel=V.End-P;
-            const double Width=(Kind==Tracer ? 1.65 : 1.3)*Fade;
-            Stamp(Kind==Tracer ? Cyan : Gold,P+Travel*(.5+.45*U),
+            const double Width=(Kind==EagleTrace ? 2.3 : Kind==Tracer ? 1.65 : 1.3)*Fade;
+            Stamp(Kind==Tracer ? Cyan : Kind==EagleTrace ? WhiteHot : Gold,P+Travel*(.5+.45*U),
                 {Travel.Size()*(1-.9*U),Width,Width},Travel.Rotation());
             Stamp(WhiteHot,V.End,FVector(6*Fade),FRotator(45,0,45));
             continue;
@@ -136,15 +136,15 @@ void ARelayState::UpdateVisuals(float Dt)
             continue;
         }
         if (!Mesh->IsVisible()) Mesh->SetVisibility(true);
-        const int Slots=Mesh->GetInstanceCount();
+        const int Instances=Mesh->GetInstanceCount();
         const FTransform Hidden(FQuat::Identity,FVector::ZeroVector,FVector::ZeroVector);
-        if (Slots<Batch.Num())
+        if (Instances<Batch.Num())
         {
             TArray<FTransform> Extra;
-            Extra.Init(Hidden,Batch.Num()-Slots);
+            Extra.Init(Hidden,Batch.Num()-Instances);
             Mesh->AddInstances(Extra,false,false,false);
         }
-        while (Batch.Num()<Slots) Batch.Add(Hidden);
+        while (Batch.Num()<Instances) Batch.Add(Hidden);
         Mesh->BatchUpdateInstancesTransforms(0,Batch,false,true,true);
     }
 }

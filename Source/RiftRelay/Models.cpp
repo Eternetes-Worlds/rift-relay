@@ -17,6 +17,7 @@ void ARunner::BuildModel()
     };
     Model = Joint(GetRootComponent(),FVector::ZeroVector);
     Hand = Joint(Eyes,FVector(37,16,-14));
+    Sidearm=Joint(Eyes,FVector(35,12,-13));
     Edge = Joint(Eyes,FVector(34,17,-16));
     const auto Shell = Ink(0xf3e7d4), Metal = Ink(0x1d2c49), Black = Ink(0x0d152c);
     const auto Gold = Ink(0xffac20), Light = Ink(0x58ffff)*3;
@@ -24,7 +25,7 @@ void ARunner::BuildModel()
     auto Put = [&](USceneComponent* Parent,int Kind,FVector P,FVector Size,FLinearColor Color,FRotator R = FRotator::ZeroRotator,bool Glow=false)
     {
         auto* C = Shape(this,Parent,Kind,P,Size,Color,R,Glow);
-        if (Parent == Hand || Parent == Edge) { C->SetOnlyOwnerSee(true); C->SetCastShadow(false); }
+        if (Parent == Hand || Parent == Edge || Parent == Sidearm) { C->SetOnlyOwnerSee(true); C->SetCastShadow(false); }
         else C->SetOwnerNoSee(true);
         return C;
     };
@@ -72,6 +73,30 @@ void ARunner::BuildModel()
         Crest.Add(Put(Model,0,{-12,Sign*23.,74},{11,7,32},Light,FRotator(-35,0,0),true));
         Plates.Add(Put(Model,2,{0,Sign*26.,61},{22,22,10},Gold,FRotator(0,0,90)));
     }
+    // The starter has its own short, one-handed silhouette and a luminous split crest.
+    const auto Alloy=Ink(0x9caec2), Trim=Ink(0xff912e);
+    Put(Sidearm,1,{-16,4,-12},{34,10,12},Metal,FRotator(32,-12,0));
+    Put(Sidearm,2,{-9,2,-8},{11,11,4},Trim,FRotator(53,-12,0));
+    Put(Sidearm,1,{-5,1,-6},{13,10,12},Black,FRotator(32,0,0));
+    Put(Sidearm,0,{-4,0,-6},{7,5,14},Metal,FRotator(-13,0,0));
+    Put(Sidearm,0,{3,0,-1},{24,5.2,4.2},Black);
+    Put(Sidearm,0,{4,0,2.1},{26,5.8,4.6},Alloy);
+    Put(Sidearm,0,{4,0,4.45},{25,3.8,.65},Shell);
+    Put(Sidearm,0,{-7,0,2.7},{5,6.1,4.5},Metal);
+    Put(Sidearm,0,{-9.65,0,2.6},{.45,3.7,2.4},Black);
+    Put(Sidearm,0,{-9.94,0,2.6},{.25,2.2,.65},Light,Zero,true);
+    Put(Sidearm,0,{13,0,.4},{8,6,2},Trim);
+    Put(Sidearm,0,{16,0,2},{2.5,6.1,5},Metal);
+    Put(Sidearm,0,{14,0,5.05},{1.4,.8,1.1},Trim);
+    for (int Sign : {-1,1})
+    {
+        Put(Sidearm,0,{-7,Sign*1.9,5.2},{2.8,1,1.4},Black);
+        Put(Sidearm,0,{-8.45,Sign*1.9,5.2},{.3,.55,.5},Light,Zero,true);
+        Put(Sidearm,0,{4,Sign*2.95,2.2},{13,.3,1.6},Metal);
+        Put(Sidearm,0,{6,Sign*3.14,2.2},{7,.2,.44},Light,Zero,true);
+        for (int j=0;j<3;++j) Put(Sidearm,0,{-4.+1.45*j,Sign*3.,2.3},{.62,.42,3.75},Trim,FRotator(-21,0,0));
+    }
+    SideFlash=Put(Sidearm,1,{22,0,2},{14,8,8},Ink(0xffae41)*5,Zero,true);
     // Modular first-person emitter. Three silhouettes share the same chassis.
     Put(Hand,1,{-12,1,-6},{27,10,11},Metal,FRotator(13,10,0));
     Put(Hand,0,{0,0,-2},{28,9,10},Black);
@@ -140,7 +165,7 @@ void ARunner::Animate(float Dt)
         (!PC || (!PC->Menu() && !PC->ThirdPerson));
     const bool JustFired=GetWorld()->TimeSeconds-ShotAt<.048;
     const int Previous=LastKit;
-    if (LastKit<0 || (JustFired && Kit==(ShotKit==10 ? Blade : ShotKit)))
+    if (LastKit<0 || (JustFired && Kit==ShotKit))
     {
         Lowering=0;
         LastKit=Kit;
@@ -154,7 +179,11 @@ void ARunner::Animate(float Dt)
     const float Dip=FMath::SmoothStep(0.f,1.f,Lowering);
     const bool BladeOut=FirstPerson && LastKit==Blade;
     if (BladeOut!=Edge->IsVisible()) Edge->SetVisibility(BladeOut,true);
-    const bool Local=FirstPerson && !BladeOut;
+    const bool PistolOut=FirstPerson && LastKit==Eagle;
+    if (PistolOut!=Sidearm->IsVisible()) Sidearm->SetVisibility(PistolOut,true);
+    const bool Flare=PistolOut && JustFired && ShotKit==Eagle;
+    if (Flare!=SideFlash->IsVisible()) SideFlash->SetVisibility(Flare);
+    const bool Local=FirstPerson && !BladeOut && !PistolOut;
     if (Local!=Hand->IsVisible() || Previous!=LastKit)
     {
         Hand->SetVisibility(Local,true);
@@ -195,12 +224,18 @@ void ARunner::Animate(float Dt)
     if (LastKit==Blade) BladeGrip->SetRelativeRotation(FRotator(42-75*Dip-55*Kick,-4-38*Kick,15*Dip));
     Grip->SetRelativeRotation(FRotator(-56*Dip-25*Fall+11*Kick,8*Dip,14*Dip));
     Grip->SetRelativeScale3D(
-        LastKit==Orb ? FVector(1.05,1.48,1.48) : LastKit==Fan ? FVector(.91,1.6,1) : FVector::OneVector);
+        LastKit==Eagle ? FVector(.68,.57,.72) : LastKit==Orb ? FVector(1.05,1.48,1.48) : LastKit==Fan ? FVector(.91,1.6,1) : FVector::OneVector);
     float Run = FMath::Min(1.f,float(GetVelocity().Size2D()/RunSpeed));
     Step += Dt*Run*17;
     float Swing = FMath::Sin(Step)*Run;
     for (int i=0;i<Legs.Num();++i) Legs[i]->SetRelativeRotation(FRotator((i?1:-1)*(Swing*36+Fall*17),0,0));
     Kick = FMath::Max(0.f,Kick - Dt*7.5f);
+    if (PistolOut)
+    {
+        const double Lift=ShotKit==Eagle ? Kick*Kick : 0.;
+        Sidearm->SetRelativeTransform(FTransform(FRotator(2+15*Lift-48*Dip,-4+12*Dip,3+Swing*2+19*Dip),
+            FVector(34-4.8*Lift-7*Dip,12+.52*Swing+6*Dip,-13+1.6*Lift+.54*FMath::Abs(Swing)-26*Dip)));
+    }
     if (BladeOut)
         Edge->SetRelativeTransform(FTransform(FRotator(-22+Kick*46-44*Dip,6-Kick*35+15*Dip,12+Swing*4+33*Dip),
             FVector(39+Kick*9-10*Dip,19-22*Kick+.8*Swing+9*Dip,-19+.9*FMath::Abs(Swing)-55*Dip)));

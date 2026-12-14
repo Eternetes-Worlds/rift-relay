@@ -77,7 +77,7 @@ void ARelayHUD::MenuPanel(ARelayPC* PC)
         DrawTexture(Logo,X*ScaleUI,Y*ScaleUI,480*ScaleUI,150*ScaleUI,0,.222f,1,.556f);
     else Label(TEXT("RIFT  /  RELAY"),X+26,Y+32,54,White);
     Box(X,Y+148,480,1,Fade(Ice,.45f));
-    Label(TEXT("V E R S U S    /    03"),X+16,Y+153,16,Ice);
+    Label(TEXT("V E R S U S    /    04"),X+16,Y+153,16,Ice);
     Label(PC->GetNetMode()==NM_Standalone ? TEXT("ЛОКАЛЬНЫЙ МАТЧ") : PC->HasAuthority()?TEXT("LAN    /    СЕРВЕР"):TEXT("LAN    /    ИГРОК"),X+463,Y+153,15,Pale,1);
     const bool Full=GetWorld()->GetGameViewport() && GetWorld()->GetGameViewport()->IsFullScreenViewport();
     const FString Captions[]={TEXT("Режим"),TEXT("Арена"),TEXT("Герой"),TEXT("Боты"),Survival(PC->Rule)?TEXT("Побед до конца"):TEXT("Фраги до победы"),
@@ -106,7 +106,7 @@ void ARelayHUD::MenuPanel(ARelayPC* PC)
     Label(PC->bSetup?TEXT("ПРОДОЛЖИТЬ"):TEXT("W S    /    A D"),X+117,Y+648,19,PC->bSetup?Ice:Pale,.5f);
     Box(X+243,Y+634,237,50,PC->Hover==10?Ink(0x873727):Steel);
     Label(PC->ConfirmExit?TEXT("ТОЧНО ВЫЙТИ?"):TEXT("ВЫЙТИ ИЗ ИГРЫ"),X+361,Y+648,19,White,.5f);
-    Label(TEXT("F1   Меню     H   Камера     G   Герой     4   Нож"),X+240,Y+702,17,Pale,.5f);
+    Label(TEXT("F1   Меню     H   Камера     G   Герой     1   Нож"),X+240,Y+702,17,Pale,.5f);
 
     const TCHAR* Routes[]={TEXT("Площадки и боковые трамплины"),TEXT("Виадуки над нижними проходами"),
         TEXT("Колоннады и высокие балконы"),TEXT("Узкие мосты над пропастью"),TEXT("Два форта и обходные пандусы")};
@@ -236,22 +236,24 @@ void ARelayHUD::Overlay(ARelayState* S, ARunner* P)
                 CY=Projected.Y/ScaleUI;
             }
         }
-        const float Gap=7+P->Kick*(P->ShotKit==0 ? 3 : 8);
+        const float Gap=P->Kit==Eagle ? 7+P->EagleSpread(Now)*3.3f : 7+P->Kick*(P->ShotKit==Pulse ? 3 : 8);
         const bool Frag=Time-P->FragsAt<.55f;
         for(int i : {-1,1})
         {
             Box(CX+Gap*i-4,CY-2,8,4,Night); Box(CX-2,CY+Gap*i-4,4,8,Night);
             Box(CX+Gap*i-3,CY-1.5,6,3,Reticle); Box(CX-1.5,CY+Gap*i-3,3,6,Reticle);
             if (Time-P->MarkAt < .24)
-                for(int j : {-1,1}) DrawLine((CX+9*i)*ScaleUI,(CY+9*j)*ScaleUI,(CX+19*i)*ScaleUI,(CY+19*j)*ScaleUI,Frag?Side(1):Mint,3*ScaleUI);
+                for(int j : {-1,1}) DrawLine((CX+9*i)*ScaleUI,(CY+9*j)*ScaleUI,(CX+19*i)*ScaleUI,(CY+19*j)*ScaleUI,Frag?Side(1):P->HeadMark?Sun:Mint,3*ScaleUI);
         }
         Box(CX-2.5,CY-2.5,5,5,Night);
         Box(CX-1.5,CY-1.5,3,3,Reticle);
         if (Time-P->MarkAt<.55f)
         {
             float Top=CY-62-23*(Time-P->MarkAt);
-            Box(CX-103,Top,206,31,Fade(Night,.84f));
-            Label((Frag?FString(TEXT("ФРАГ   ")):FString())+P->Victim+TEXT("   -")+Number(P->Dealt),CX,Top+3,20,Frag?Sun:Mint,.5f);
+            const FString Prefix=P->HeadMark ? (Frag?TEXT("ФРАГ В ГОЛОВУ   "):TEXT("В ГОЛОВУ   ")) : (Frag?TEXT("ФРАГ   "):TEXT(""));
+            const float Half=P->HeadMark ? 149 : 103;
+            Box(CX-Half,Top,2*Half,31,Fade(Night,.84f));
+            Label(Prefix+P->Victim+TEXT("   -")+Number(P->Dealt),CX,Top+3,20,Frag||P->HeadMark?Sun:Mint,.5f);
         }
         if (Time-P->HurtAt<.64f)
         {
@@ -281,15 +283,15 @@ void ARelayHUD::Overlay(ARelayState* S, ARunner* P)
     Label(TEXT("AP  ")+Number(P->Armor),276,H-86,24,Side(0),1);
     Box(48,H-48,143,7,Deep); Box(48,H-48,1.43*P->HP,7,P->HP<35 ? Side(1) : Mint);
     Box(196,H-48,80,7,Deep); Box(196,H-48,.80*P->Armor,7,Side(0));
-    Box(W-277,H-117,247,87,Fade(Night,.94f));
-    Label(KitName(P->Kit),W-262,H-107,32,White);
-    Label(P->Kit==Pulse || P->Kit==Blade?TEXT("--"):Number(P->Kit==Orb?P->Orbs:P->Shards),W-47,H-107,32,Sun,1);
-    const TCHAR* Keys[] = {TEXT("1   PL"),TEXT("2   PR"),TEXT("3  NV"),TEXT("4  ED")};
-    for (int i=0;i<4;i++)
+    Box(W-320,H-117,290,87,Fade(Night,.94f));
+    Label(KitName(P->Kit),W-305,H-106,P->Kit==Eagle ? 26 : 31,White);
+    Label(P->Kit==Orb?Number(P->Orbs):P->Kit==Fan?Number(P->Shards):TEXT("--"),W-47,H-107,30,Sun,1);
+    const TCHAR* Keys[] = {TEXT("1  ED"),TEXT("2  DE"),TEXT("3  PR"),TEXT("4  PL"),TEXT("5  NV")};
+    for (int i=0;i<SlotCount;++i)
     {
-        bool Owned = i==Blade || i == Pulse || (i==Fan ? P->Shards>0 : P->Orbs>0);
-        Box(W-262+i*55,H-65,51,26,P->Kit==i?Sun:Deep);
-        Label(Keys[i],W-237+i*55,H-62,14,P->Kit==i?Night:Owned?White:Muted,.5f);
+        const bool Equipped=P->Kit==Slots[i];
+        Box(W-305+i*53,H-65,49,26,Equipped?Sun:Deep);
+        Label(Keys[i],W-280+i*53,H-62,14,Equipped?Night:P->Owns(Slots[i])?White:Muted,.5f);
     }
     bool ReadyUlt = P->Charge >= 100 || P->UltEnd > Now;
     Box(X-137,H-94,132,64,Fade(Night,.94f));
@@ -455,7 +457,7 @@ void ARelayHUD::DrawHUD()
         {
             PC->InputKey(FInputKeyEventArgs::CreateSimulated(EKeys::W,IE_Released,0.f));
             PC->InputKey(FInputKeyEventArgs::CreateSimulated(EKeys::H,IE_Pressed,1.f));
-            PC->InputKey(FInputKeyEventArgs::CreateSimulated(EKeys::Four,IE_Pressed,1.f));
+            PC->InputKey(FInputKeyEventArgs::CreateSimulated(EKeys::One,IE_Pressed,1.f));
             Frame++;
         }
         else if (Frame==15 && Time>15.70)
@@ -495,7 +497,13 @@ void ARelayHUD::DrawHUD()
                 if (Frame==19) { Bot->HP=58; Bot->Side=P->Side; }
                 if (Frame==21) Bot->Side=1-P->Side;
                 if (Frame==23) Bot->Hit(38,P);
-                if (Frame==25) Bot->Hit(20,P);
+                if (Frame==25)
+                {
+                    PC->SetControlRotation((Bot->GetActorLocation()-P->GetActorLocation()-FVector(0,0,5)).Rotation());
+                    P->Trigger(true);
+                    P->Trigger(false);
+                    UE_LOG(LogTemp,Display,TEXT("RR PREVIEW head=%d hp=%d"),int(P->HeadMark),Bot->HP);
+                }
                 if (Frame==27) P->Pop(P->GetActorLocation()+FVector(830,0,-58));
                 NextShot=Time+(Frame==23?.08:Frame==25?.31:Frame==27?.14:.18);
             }

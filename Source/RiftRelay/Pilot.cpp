@@ -33,15 +33,19 @@ bool ARelayPC::InputKey(const FInputKeyEventArgs& Args)
         if (Args.Event == IE_Pressed) MenuRequested = true;
         return true;
     }
+    if (Args.Event==IE_Pressed && (Args.Key==EKeys::A || Args.Key==EKeys::D))
+        LastStrafe=Args.Key==EKeys::A ? -1 : 1;
     return Super::InputKey(Args);
 }
 
 void ARelayPC::FlushPressedKeys()
 {
     Super::FlushPressedKeys();
+    LastStrafe=0;
     if (auto* P = Cast<ARunner>(GetPawn()))
     {
         P->ConsumeMovementInputVector();
+        P->JumpBufferedUntil=-1;
         P->Release();
         if (IsLocalController() && P->HasActorBegunPlay()) P->FireUp();
     }
@@ -161,9 +165,11 @@ void ARelayPC::PlayerTick(float Delta)
     if (Press(EKeys::LeftBracket)) Sens = FMath::Max(.2f,Sens-.1f);
     if (Press(EKeys::RightBracket)) Sens = FMath::Min(4.f,Sens+.1f);
     if (!P->Active()) return;
-    // Sample all four keys together. Opposing directions cancel in the same frame.
+    // When the keys briefly overlap during a strafe, steer towards the newer
+    // press. Releasing both always clears the input, including after focus loss.
     const float F = int(IsInputKeyDown(EKeys::W))-int(IsInputKeyDown(EKeys::S));
-    const float R = int(IsInputKeyDown(EKeys::D))-int(IsInputKeyDown(EKeys::A));
+    const bool LeftHeld=IsInputKeyDown(EKeys::A), RightHeld=IsInputKeyDown(EKeys::D);
+    const float R=LeftHeld && RightHeld ? LastStrafe : int(RightHeld)-int(LeftHeld);
     P->Forward(F);
     P->Right(R);
     if (P->Hopping && !IsInputKeyDown(EKeys::SpaceBar)) P->Release();
@@ -199,6 +205,53 @@ void URelayMovement::SetPostLandedPhysics(const FHitResult& Hit)
     LandedThisMove=true;
 }
 
+// Integrate heading separately from speed. Reversing a strafe must not blend
+// two opposite velocity vectors through zero. Collisions still use UE sweeps.
+FVector Relay::MoveFlat(FVector Flat, FVector Wish, double ViewYaw, double TurnRate, double Dt, double Run, bool Ground)
+{
+    const double Speed=Flat.Size2D();
+    if (Wish.IsNearlyZero())
+        return Ground ? Flat.GetSafeNormal2D()*FMath::Max(0.,Speed-14600.*Dt) : Flat;
+
+    const FVector Forward=FRotator(0,ViewYaw,0).Vector();
+    const double SideInput=Forward.X*Wish.Y-Forward.Y*Wish.X;
+    const double Along=Wish|Forward;
+    const bool Strafe=FMath::Abs(SideInput)>.45 && Along>-.35;
+    const double Delta=Speed>1 ? FMath::FindDeltaAngleDegrees(Flat.Rotation().Yaw,Wish.Rotation().Yaw) : 0.;
+    const double Angle=FMath::Abs(Delta);
+    if (Ground)
+    {
+        if (Speed<Run-.1) return Wish*FMath::Min(Run,Speed+10800.*Dt);
+        // A short, capped push when changing lanes. A held key cannot stack it.
+        if (Strafe && Angle>24.)
+            return Wish*(Speed+FMath::Min(FMath::Max(0.,Run*1.16-Speed),FMath::Min(74.,Angle*1.25)));
+        const double Brake=Strafe ? 135. : 4400.;
+        return Wish*FMath::Max(Run,Speed-Brake*Dt);
+    }
+
+    if (Speed<1.) return Wish*FMath::Min(Run,3600.*Dt);
+    if (Strafe)
+    {
+        // A/D work alone. During a coordinated sweep, follow the view as well
+        // as the lateral input. Count arc length only once per movement step.
+        const double SideSign=FMath::Sign(SideInput);
+        const double Sweep=FMath::Clamp(SideSign*TurnRate,0.,160.);
+        const double AimArc=SideSign*Sweep*Dt;
+        const double Offset=FMath::UnwindDegrees(Delta-AimArc);
+        const double SteerRate=(Along>.45 ? 78. : 118.)*(1.-.55*Sweep/160.);
+        const double Steer=FMath::Clamp(Offset,-SteerRate*Dt,SteerRate*Dt);
+        const double AngleGain=FMath::Min(1.,Angle/32.);
+        const double Accel=Speed<Run ? 2950. : 320.*AngleGain+2.55*Sweep;
+        const double Next=Speed+FMath::Min(Accel*Dt,FMath::Max(0.,StrafeLimit-Speed));
+        return Flat.RotateAngleAxis(AimArc+Steer,FVector::UpVector)*(Next/Speed);
+    }
+    if (Along<-.45 && Angle>100.)
+        return Flat+(Wish*FMath::Min(3300.*Dt,Speed+Run));
+    // Straight hops keep momentum. W can bring the path back towards the view.
+    const double Next=Speed+FMath::Min(2050.*Dt,FMath::Max(0.,Run-Speed));
+    return Flat.RotateAngleAxis(FMath::Clamp(Delta,-158.*Dt,158.*Dt),FVector::UpVector)*(Next/Speed);
+}
+
 void URelayMovement::CalcVelocity(float Dt, float Friction, bool bFluid, float Braking)
 {
     if (!HasValidData() || bFluid || HasAnimRootMotion() || (!IsFalling() && !IsMovingOnGround()))
@@ -206,40 +259,10 @@ void URelayMovement::CalcVelocity(float Dt, float Friction, bool bFluid, float B
         Super::CalcVelocity(Dt, Friction, bFluid, Braking);
         return;
     }
-    const auto* Pilot = Cast<ARunner>(CharacterOwner);
-    const double Run = BaseSpeed(Pilot ? Pilot->Kit : Pulse);
-    const FVector Wish = Acceleration.GetSafeNormal2D();
-    FVector Flat(Velocity.X,Velocity.Y,0);
-    if (IsMovingOnGround())
-    {
-        if (LandedThisMove) return;
-        const double Rate = Wish.IsNearlyZero() ? 14600. : 10800.;
-        Flat += (Wish*Run-Flat).GetClampedToMaxSize(Rate*Dt);
-    }
-    else if (!Wish.IsNearlyZero())
-    {
-        const double Speed = Flat.Size();
-        const double SideInput = Wish | CharacterOwner->GetActorRightVector();
-        const double ForwardInput = Wish | CharacterOwner->GetActorForwardVector();
-        const bool Carve = Speed>Run*.45 && FMath::Abs(SideInput)>.45 &&
-            ForwardInput>-.35 && TurnRate*SideInput>0;
-        if (Carve)
-        {
-            // Both A/D and W+A/D work. Reward the arc actually turned, cap
-            // instantaneous flicks, and keep the horizontal impulse across hops.
-            const double Arc = FMath::Clamp(TurnRate,-110.,110.)*Dt;
-            const double Gain = FMath::Min(6.8*FMath::Abs(Arc),FMath::Max(0.,StrafeLimit-Speed));
-            Flat = Flat.RotateAngleAxis(Arc,FVector::UpVector)*((Speed+Gain)/Speed);
-        }
-        else
-        {
-            // Allow corrections in flight. Holding a diagonal or turning the
-            // wrong way must not manufacture speed.
-            const double Projection = Flat | Wish;
-            const double Change = FMath::Clamp(Run-Projection,0.,(Projection<0 ? 2400. : 1250.)*Dt);
-            Flat = (Flat+Wish*Change).GetClampedToMaxSize(FMath::Max(Speed,Run));
-        }
-    }
+    if (LandedThisMove && IsMovingOnGround()) return;
+    const auto* Pilot=Cast<ARunner>(CharacterOwner);
+    const auto Flat=MoveFlat(FVector(Velocity.X,Velocity.Y,0),Acceleration.GetSafeNormal2D(),
+        CharacterOwner->GetActorRotation().Yaw,TurnRate,Dt,BaseSpeed(Pilot ? Pilot->Kit : Eagle),IsMovingOnGround());
     Velocity.X=Flat.X;
     Velocity.Y=Flat.Y;
 }
@@ -258,8 +281,8 @@ ARunner::ARunner(const FObjectInitializer& Init) :
     AIControllerClass = AAIController::StaticClass();
     AutoPossessAI = EAutoPossessAI::Disabled;
     auto* M = GetCharacterMovement();
-    M->GravityScale = 1.95f;
-    M->JumpZVelocity = 865;
+    M->GravityScale = 1.86f;
+    M->JumpZVelocity = 820;
     M->MaxWalkSpeed = 2180;
     M->MaxAcceleration = 13300;
     M->AirControl = 1.f;
@@ -298,6 +321,7 @@ void ARunner::GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& OutLifetimeP
     DOREPLIFETIME(ARunner, Falls);
     DOREPLIFETIME(ARunner, Wins);
     DOREPLIFETIME(ARunner, Kit);
+    DOREPLIFETIME_CONDITION(ARunner, FocusAt, COND_OwnerOnly);
     DOREPLIFETIME(ARunner, Shards);
     DOREPLIFETIME(ARunner, Orbs);
     DOREPLIFETIME(ARunner, Charge);
@@ -366,6 +390,7 @@ void ARunner::SetupPlayerInputComponent(UInputComponent* Input)
     Input->BindKey(EKeys::MouseScrollDown, IE_Pressed, this, &ARunner::Reverse);
     Input->BindKey(EKeys::E, IE_Pressed, this, &ARunner::Skill);
     Input->BindKey(EKeys::Four, IE_Pressed, this, &ARunner::Fourth);
+    Input->BindKey(EKeys::Five, IE_Pressed, this, &ARunner::Fifth);
     Input->BindKey(EKeys::R, IE_Pressed, this, &ARunner::OtherPower);
     Input->BindKey(EKeys::Q, IE_Pressed, this, &ARunner::Ultimate);
 }
@@ -381,31 +406,40 @@ void ARunner::Forward(float V) { if (Active()) AddMovementInput(GetActorForwardV
 void ARunner::Right(float V) { if (Active()) AddMovementInput(GetActorRightVector(), V); }
 void ARunner::Turn(float V) { if (auto* C = Cast<ARelayPC>(GetController())) AddControllerYawInput(V * C->Sens); }
 void ARunner::Look(float V) { if (auto* C = Cast<ARelayPC>(GetController())) AddControllerPitchInput(V * C->Sens); }
-void ARunner::Hop() { Hopping = Active(); }
+void ARunner::Hop()
+{
+    Hopping=Active();
+    if (Hopping) JumpBufferedUntil=GetWorld()->GetTimeSeconds()+.12f;
+}
 void ARunner::Release() { Hopping = false; StopJumping(); }
 void ARunner::FireDown() { if (Active()) Trigger(true); }
 void ARunner::FireUp() { Trigger(false); }
-void ARunner::First() { if (Active()) Select(Pulse); }
-void ARunner::Second() { if (Active()) Select(Fan); }
-void ARunner::Third() { if (Active()) Select(Orb); }
-void ARunner::Fourth() { if (Active()) Select(Blade); }
-void ARunner::Cycle()
+void ARunner::First() { if (Active()) Select(Slots[0]); }
+void ARunner::Second() { if (Active()) Select(Slots[1]); }
+void ARunner::Third() { if (Active()) Select(Slots[2]); }
+void ARunner::Fourth() { if (Active()) Select(Slots[3]); }
+void ARunner::Fifth() { if (Active()) Select(Slots[4]); }
+bool ARunner::Owns(int Choice) const
 {
-    if (Kit==Blade) First();
-    else if (Kit==Pulse && Shards) Second();
-    else if (Kit!=Orb && Orbs) Third();
-    else Fourth();
+    return Choice==Blade || Choice==Eagle || Choice==Pulse || (Choice==Fan && Shards>0) || (Choice==Orb && Orbs>0);
 }
-void ARunner::Reverse()
+void ARunner::ScrollKit(int Direction)
 {
-    if (Kit==Pulse) Fourth();
-    else if (Kit==Blade && Orbs) Third();
-    else if (Kit!=Fan && Shards) Second();
-    else First();
+    if (!Active()) return;
+    int Index=0;
+    while (Index<SlotCount && Slots[Index]!=Kit) ++Index;
+    for (int StepIndex=1; StepIndex<SlotCount; ++StepIndex)
+    {
+        const int Next=Slots[(Index+StepIndex*Direction+SlotCount)%SlotCount];
+        if (Owns(Next)) { Select(Next); return; }
+    }
 }
+void ARunner::Cycle() { ScrollKit(1); }
+void ARunner::Reverse() { ScrollKit(-1); }
 void ARunner::OtherPower() { if (Active()) Alternative(); }
 void ARunner::ResetControls_Implementation()
 {
+    JumpBufferedUntil=-1;
     Release();
     if (auto* C = Cast<ARelayPC>(Controller)) C->FlushPressedKeys();
 }
@@ -415,11 +449,12 @@ void ARunner::Trigger_Implementation(bool Down)
 {
     Firing = Down && Active();
     if (Firing && GetWorld()->GetGameState<ARelayState>()->Now() >= FireAt) Shoot();
+    if (Kit==Eagle) Firing=false;
 }
 void ARunner::Select_Implementation(int32 Choice)
 {
     if (!Active()) return;
-    if (Choice == Pulse || Choice == Blade || (Choice == Fan && Shards > 0) || (Choice == Orb && Orbs > 0)) Kit = Choice;
+    if (Owns(Choice)) Kit = Choice;
 }
 
 void ARunner::ChooseHero_Implementation(int32 Choice)
@@ -611,12 +646,17 @@ void ARunner::Tick(float Dt)
         if (PowerMode && S->Now()>=UltEnd) ClearPower();
     }
     if (!Active()) return;
-    if (Hopping && IsLocallyControlled() && GetCharacterMovement()->IsMovingOnGround()) Jump();
+    if (IsLocallyControlled() && (Hopping || JumpBufferedUntil>=GetWorld()->GetTimeSeconds()) &&
+        GetCharacterMovement()->IsMovingOnGround())
+    {
+        JumpBufferedUntil=-1;
+        Jump();
+    }
     if (!HasAuthority()) return;
     if (AnchorUntil > 0 && S->Now() >= AnchorUntil) { AnchorUntil = 0; SkillAt = S->Now() + 3; }
     if (Bot && S->bTest) return;
     if (Bot) Think(Dt);
     if (!Replica) Pickup();
-    if (Firing && S->Now() >= FireAt) Shoot();
+    if (Firing && (Bot || Kit!=Eagle) && S->Now() >= FireAt) Shoot();
     if (GetActorLocation().Z < -400) { HP = 0; S->Frag(this, this); }
 }

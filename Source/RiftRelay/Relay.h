@@ -19,7 +19,13 @@ namespace Relay
     enum Rule { DM, TDM, LMS, LTS };
     enum Phase { Lobby, Ready, Live, Break, Results };
     enum Item { Med, Shield, Burst, Nova, Pad, Core };
-    enum Kit { Pulse, Fan, Orb, Blade };
+    enum Kit { Pulse, Fan, Orb, Blade, Eagle };
+    constexpr int Slots[] = {Blade, Eagle, Fan, Pulse, Orb};
+    constexpr int SlotCount = UE_ARRAY_COUNT(Slots);
+    constexpr double EagleNear = 800., EagleFar = 3200.;
+    constexpr float BloomRecovery = 12.f, MaxBloom = 8.f;
+    int EagleDamage(double Distance, bool Head);
+    FVector MoveFlat(FVector Flat, FVector Wish, double ViewYaw, double TurnRate, double Dt, double Run, bool Ground);
     constexpr double RunSpeed = 980., BladeSpeed = 1300., StrafeLimit = 1890.;
     inline double BaseSpeed(int KitId) { return KitId==Blade ? BladeSpeed : RunSpeed; }
     inline uint32 HealthTint(int HP) { return HP>66 ? 0x4aff79 : HP>=25 ? 0xffdc27 : 0xff3f36; }
@@ -31,7 +37,7 @@ namespace Relay
         return Names[FMath::Clamp(Id, 0, 3)];
     }
     inline const TCHAR* Hero(int Id) { return Id == 0 ? TEXT("KITE") : Id == 1 ? TEXT("ECHO") : TEXT("TWIN"); }
-    inline const TCHAR* KitName(int Id) { return Id == Pulse ? TEXT("PULSE") : Id == Fan ? TEXT("PRISM") : Id == Orb ? TEXT("NOVA") : TEXT("EDGE"); }
+    inline const TCHAR* KitName(int Id) { return Id == Pulse ? TEXT("PULSE") : Id == Fan ? TEXT("PRISM") : Id == Orb ? TEXT("NOVA") : Id == Eagle ? TEXT("DESERT EAGLE") : TEXT("EDGE"); }
     inline FLinearColor Ink(uint32 RGB) { return FLinearColor::FromSRGBColor(FColor(RGB >> 16, RGB >> 8, RGB, 255)); }
     inline FLinearColor Side(int Id) { return Ink(Id == 0 ? 0x41ebff : 0xff694b); }
     struct Spot
@@ -48,7 +54,7 @@ namespace Relay
         return Names[FMath::Clamp(Index,0,4)];
     }
     enum EffectType { Tracer=0, Spread=1, Launch=2, Explosion=3, Shift=4, Elimination=5,
-        Power=6, Pellet=7, Slash=10, Impact=20 };
+        Power=6, Pellet=7, Slash=10, EagleTrace=12, CriticalCue=13, Impact=20 };
     struct Visual
     {
         FVector Origin, End;
@@ -139,7 +145,7 @@ public:
     void MouseMode();
     bool Menu() const;
     bool ThirdPerson = false, MenuRequested = false, ConfirmExit = false;
-    int Arena = 0, Hover = -1;
+    int Arena = 0, Hover = -1, LastStrafe = 0;
     float MouseX = -1, MouseY = -1, LastX = -1, LastY = -1;
     void MenuInput();
     void Change(int Dir);
@@ -178,6 +184,8 @@ public:
     UPROPERTY(Transient) TObjectPtr<USceneComponent> Grip;
     UPROPERTY(Transient) TObjectPtr<USceneComponent> BladeGrip;
     UPROPERTY(Transient) TObjectPtr<USceneComponent> Hand;
+    UPROPERTY(Transient) TObjectPtr<USceneComponent> Sidearm;
+    UPROPERTY(Transient) TObjectPtr<UStaticMeshComponent> SideFlash;
     UPROPERTY(Transient) TObjectPtr<USceneComponent> Edge;
     UPROPERTY(Transient) TObjectPtr<UStaticMeshComponent> Flash;
     UPROPERTY(Replicated) TObjectPtr<ARunner> Original;
@@ -189,12 +197,15 @@ public:
     void RemoveCopy();
     void SetPerspective(bool Visible);
     void Fourth();
+    void Fifth();
+    bool Owns(int Choice) const;
+    void ScrollKit(int Direction);
     float ShotAt = -10, FragsAt = -10;
     int Dealt = 0, Received = 0, Bearing = -1;
-    bool SelfHit = false, BodyShown = false;
+    bool SelfHit = false, BodyShown = false, HeadMark = false;
     int ShotKit = 0;
     FString Victim;
-    UFUNCTION(Client, Unreliable) void ReportHit(int32 Amount, int32 Direction, const FString& Name);
+    UFUNCTION(Client, Unreliable) void ReportHit(int32 Amount, int32 Direction, const FString& Name, bool Head);
     int SavedKit=0, SavedShards=0, SavedOrbs=0;
     void OtherPower();
     UFUNCTION(Client, Reliable) void ResetControls();
@@ -212,7 +223,9 @@ public:
     UPROPERTY(Replicated) int32 Kills = 0;
     UPROPERTY(Replicated) int32 Falls = 0;
     UPROPERTY(Replicated) int32 Wins = 0;
-    UPROPERTY(Replicated) int32 Kit = 0;
+    UPROPERTY(Replicated) int32 Kit = Relay::Eagle;
+    UPROPERTY(Replicated) float FocusAt = 0;
+    float EagleSpread(float Clock) const { return FMath::Clamp((FocusAt-Clock)*Relay::BloomRecovery,0.f,Relay::MaxBloom); }
     UPROPERTY(Replicated) int32 Shards = 0;
     UPROPERTY(Replicated) int32 Orbs = 0;
     UPROPERTY(Replicated) int32 Charge = 0;
@@ -234,8 +247,9 @@ public:
     ARunner* AimTarget(FVector& End) const;
     bool Active() const;
     bool Foe(const ARunner* Other) const;
-    void Hit(int Power, ARunner* Source);
-    void Pop(FVector Center);
+    bool HeadOnLine(FVector Start, FVector End, double Radius = 0) const;
+    void Hit(int Power, ARunner* Source, bool Head=false, bool Pierce=false);
+    void Pop(FVector Center, ARunner* DirectHead=nullptr);
     void Shoot();
     void Think(float Dt);
     void Pickup();
@@ -257,6 +271,7 @@ public:
     void Skill();
     void Ultimate();
     bool Firing = false, Hopping = false;
+    float JumpBufferedUntil = -1;
     float FireAt = 0, PadAt = 0, ThinkAt = 0, MoveAt = 0, JumpAt = 0;
     FVector Goal = FVector::ZeroVector;
     FRotator BotView = FRotator::ZeroRotator;

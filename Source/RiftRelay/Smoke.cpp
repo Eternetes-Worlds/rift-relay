@@ -93,6 +93,9 @@ void ARelayState::TestTick()
             A->SetActorLocation(FVector(0,0,94));
             A->Pickup();
             Expect(A->Charge==25 && BackAt.Last()>Now(),TEXT("central charge"));
+            Expect(A->Kit==Eagle,TEXT("default sidearm"));
+            A->Fourth();
+            Expect(A->Kit==Pulse,TEXT("slot 4 Pulse"));
             A->SetActorLocation(Items()[7].Floor+FVector(0,0,94));
             A->Pickup();
             Expect(A->Kit==Fan && A->Shards==12 && A->Message==TEXT("PRISM"),TEXT("Prism pickup feedback"));
@@ -227,7 +230,7 @@ void ARelayState::TestTick()
         case 12:
             UE_LOG(LogTemp,Display,TEXT("RR CONTROL run=%.1f"),A->GetVelocity().Size2D());
             Expect(FMath::IsNearlyEqual(A->GetVelocity().Size2D(),RunSpeed,3.),TEXT("run speed"));
-            Key(EKeys::Four,true);
+            Key(EKeys::One,true);
             TestTime=Now()+.25f;
             break;
         case 13:
@@ -269,9 +272,169 @@ void ARelayState::TestTick()
             Expect(PC->ThirdPerson && !PC->Menu() && !PC->bShowMouseCursor,TEXT("resume and camera"));
             UE_LOG(LogTemp,Display,TEXT("RR CONTROL stopped=%.1f"),A->GetVelocity().Size2D());
             Expect(A->GetVelocity().Size2D()<1,TEXT("no held input after close"));
+            PC->ThirdPerson=false;
+            GM->BeginMatch(DM,3,50,5,0,0);
+            SetPhase(Live,300);
+            BackAt.Init(Now()+60,Items().Num());
+            TestTime=Now()+.1f;
+            break;
+        case 20:
+        {
+            Expect(A->Kit==Eagle && A->FocusAt==0,TEXT("respawn sidearm ready"));
+            A->Cycle();
+            Expect(A->Kit==Pulse,TEXT("scroll skips empty Prism"));
+            A->Cycle();
+            Expect(A->Kit==Blade,TEXT("scroll wraps past empty Nova"));
+            A->Reverse();
+            Expect(A->Kit==Pulse,TEXT("reverse wraps to Pulse"));
+            A->Shards=A->Orbs=10;
+            A->Third();
+            Expect(A->Kit==Fan,TEXT("slot 3 Prism"));
+            A->Fifth();
+            Expect(A->Kit==Orb,TEXT("slot 5 Nova"));
+            A->Second();
+            Expect(A->Kit==Eagle,TEXT("slot 2 Eagle"));
+
+            // Real traces down an unobstructed lane, including armor and feedback.
+            auto FireAtTarget=[&](int Weapon, double Dist, double Height, int ArmorPoints=0)
+            {
+                A->Select(Weapon);
+                B->SetActorLocation(A->GetActorLocation()+FVector(Dist,0,0));
+                B->HP=100;
+                B->Armor=ArmorPoints;
+                A->MarkAt=-10;
+                A->FocusAt=0;
+                PC->SetControlRotation(FVector(Dist,0,Height-66).Rotation());
+                A->Shoot();
+            };
+            FireAtTarget(Eagle,4200,61,100);
+            Expect(B->HP==32 && B->Armor==100 && A->HeadMark,TEXT("distant armored Eagle head 68"));
+            Expect(A->EagleSpread(Now()+.18f)>2 && A->EagleSpread(Now()+.4f)==0,TEXT("spread and recovery"));
+            const float FirstCone=A->EagleSpread(Now());
+            PC->SetControlRotation(FRotator(60,0,0));
+            A->FocusAt-=.17f;
+            A->Shoot();
+            Expect(A->EagleSpread(Now())>FirstCone && A->EagleSpread(Now()+.7f)==0,TEXT("rapid fire widens cone then resets"));
+            FireAtTarget(Eagle,4200,0);
+            Expect(B->HP==84 && !A->HeadMark,TEXT("distant Eagle body 16"));
+            FireAtTarget(Eagle,600,0);
+            Expect(B->HP==68 && !A->HeadMark,TEXT("close Eagle body 32"));
+            FireAtTarget(Eagle,2000,61);
+            Expect(B->HP==16 && A->HeadMark,TEXT("mid Eagle head 84"));
+            FireAtTarget(Pulse,600,61);
+            Expect(B->HP==64 && A->HeadMark,TEXT("Pulse head 36"));
+            FireAtTarget(Pulse,600,0);
+            Expect(B->HP==82 && !A->HeadMark,TEXT("Pulse body 18"));
+            FireAtTarget(Fan,1500,61);
+            // At 15 m the lower ray also clips the body. Only the center ray gets the bonus.
+            Expect(B->HP==67 && A->Dealt==33 && A->HeadMark,TEXT("Prism mixed volley 20 head + 13 body"));
+            FireAtTarget(Fan,1500,0);
+            Expect(B->HP==87 && !A->HeadMark,TEXT("Prism central body ray 13"));
+            FireAtTarget(Blade,150,61,100);
+            Expect(A->HeadMark && A->Dealt==105,TEXT("Edge head 105"));
+            FireAtTarget(Eagle,600,61,100);
+            Expect(B->HP==0 && A->HeadMark && A->Kills==1,TEXT("close armored one shot"));
+            A->Fifth();
+            C->SetActorLocation(A->GetActorLocation()+FVector(800,0,0));
+            C->Armor=100;
+            PC->SetControlRotation(FRotator::ZeroRotator);
+            A->Shoot();
+            TestTime=Now()+.42f;
+            break;
+        }
+        case 21:
+            Expect(C->HP>0 && C->HP<100 && A->HeadMark && A->Dealt>120,TEXT("direct Nova head bonus"));
+            C->HP=C->Armor=100;
+            A->Pop(C->GetActorLocation()+FVector(-60,0,60));
+            Expect(!A->HeadMark && A->Dealt<=122,TEXT("Nova splash cannot headshot"));
+            A->Orbs=1;
+            PC->SetControlRotation(FRotator(80,0,0));
+            A->Shoot();
+            Expect(A->Orbs==0 && A->Kit==Eagle,TEXT("empty Nova returns to sidearm"));
+            GM->BeginMatch(DM,3,50,5,0,0);
+            SetPhase(Live,300);
+            BackAt.Init(Now()+60,Items().Num());
+            Key(EKeys::W,true);
+            TestTime=Now()+.34f;
+            break;
+        case 22:
+            Key(EKeys::W,false);
+            Key(EKeys::D,true);
+            TestTime=Now()+.09f;
+            break;
+        case 23:
+            Expect(A->GetVelocity().Size2D()>RunSpeed && A->GetVelocity().Y>900,TEXT("ground lateral push"));
+            // Overlap the two keys, as happens during a quick change of side.
+            Key(EKeys::A,true);
+            TestTime=Now()+.09f;
+            break;
+        case 24:
+            Expect(A->GetVelocity().Size2D()>RunSpeed+65 && A->GetVelocity().Y< -900,TEXT("ground A/D reversal without braking"));
+            Key(EKeys::A,false);
+            Key(EKeys::D,false);
+            Key(EKeys::W,true);
+            TestTime=Now()+.16f;
+            break;
+        case 25:
+            Key(EKeys::SpaceBar,true);
+            TestTime=Now()+.1f;
+            break;
+        case 26:
+            Key(EKeys::W,false);
+            Key(EKeys::D,true);
+            TestTime=Now()+.13f;
+            break;
+        case 27:
+        case 28:
+        case 29:
+        case 30:
+        case 31:
+        case 32:
+        case 33:
+        case 34:
+        {
+            const bool RightSide=TestStep%2==0;
+            Key(RightSide?EKeys::D:EKeys::A,false);
+            Key(RightSide?EKeys::A:EKeys::D,true);
+            Expect(A->GetVelocity().Size2D()>RunSpeed+24*(TestStep-27),TEXT("A/D gains without mouse or W"));
+            TestTime=Now()+.13f;
+            break;
+        }
+        case 35:
+        {
+            UE_LOG(LogTemp,Display,TEXT("RR CONTROL alternating=%.1f z=%.1f"),A->GetVelocity().Size2D(),A->GetActorLocation().Z);
+            Expect(A->GetVelocity().Size2D()>RunSpeed+275 && A->GetActorLocation().Z>160,TEXT("short strafe carry over landing"));
+            Key(EKeys::D,false);
+            Key(EKeys::SpaceBar,false);
+            for (int FPS : {30,60,120,165})
+            {
+                FVector V(RunSpeed,0,0);
+                for (int n=0; n<FPS*5; ++n)
+                {
+                    const double Sign=(n*6/FPS)%2==0 ? 1. : -1.;
+                    V=MoveFlat(V,FVector(0,Sign,0),0,0,1./FPS,RunSpeed,false);
+                }
+                Expect(FMath::IsNearlyEqual(V.Size2D(),StrafeLimit,.1),TEXT("alternating cap at multiple frame rates"));
+            }
+            TestTime=Now()+.22f;
+            break;
+        }
+        case 36:
+        {
+            if (A->GetVelocity().Z> -650 && Now()<TestTime+.50f) { TestStep=36; break; }
+            Expect(A->GetCharacterMovement()->IsFalling(),TEXT("tap before landing"));
+            A->Hop();
+            A->Release();
+            TestTime=Now()+.25f;
+            break;
+        }
+        case 37:
+        {
+            Expect(A->GetVelocity().Z>200 && !A->Hopping && A->JumpBufferedUntil<0,TEXT("buffer consumes one early tap"));
             UE_LOG(LogTemp, Display, TEXT("RR TEST COMPLETE"));
             bTest = false;
             FPlatformMisc::RequestExit(false);
             break;
+        }
     }
 }

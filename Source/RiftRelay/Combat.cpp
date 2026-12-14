@@ -25,12 +25,26 @@ ARunner* ARunner::AimTarget(FVector& End) const
     return Target && Target->HP>0 ? Target : nullptr;
 }
 
-void ARunner::Hit(int Power, ARunner* Source)
+int Relay::EagleDamage(double Distance, bool Head)
+{
+    const double Range=FMath::Clamp((Distance-EagleNear)/(EagleFar-EagleNear),0.,1.);
+    return FMath::FloorToInt((Head ? 100. : 32.)-Range*(Head ? 32. : 16.));
+}
+
+bool ARunner::HeadOnLine(FVector Start, FVector End, double Radius) const
+{
+    // Match the visible helmet, independently of the larger movement capsule.
+    // Use the full path: the capsule surface can be in front of the head.
+    const FVector Helmet=GetActorLocation()+FVector(0,0,61);
+    return FMath::PointDistToSegmentSquared(Helmet,Start,End)<=FMath::Square(26.+Radius);
+}
+
+void ARunner::Hit(int Power, ARunner* Source, bool Head, bool Pierce)
 {
     auto* S = GetWorld()->GetGameState<ARelayState>();
     if (!HasAuthority() || !Source || Power<=0 || HP <= 0 || S->Phase != Live) return;
     if (Source != this && (Source==Original || Source->Original==this || (Teams(S->Rule) && Side==Source->Side) || ProtectedUntil > S->Now())) return;
-    int Absorbed = FMath::Min(Armor, Power * 2 / 3);
+    int Absorbed = Pierce ? 0 : FMath::Min(Armor, Power * 2 / 3);
     int Taken = FMath::Min(Power, HP + Absorbed);
     Armor -= Absorbed;
     HP -= Taken - Absorbed;
@@ -38,19 +52,19 @@ void ARunner::Hit(int Power, ARunner* Source)
     if (HP>0)
     {
         const auto Toward=(Source->GetActorLocation()-GetActorLocation()).GetSafeNormal2D();
-        const auto Contact=GetActorLocation()+Toward*34+FVector(0,0,29);
+        const auto Contact=GetActorLocation()+Toward*(Head?24:34)+FVector(0,0,Head?61:29);
         Effect(Contact,Contact,Impact);
     }
     if (!Bot)
     {
         const double Angle=(Source->GetActorLocation()-GetActorLocation()).Rotation().Yaw;
-        ReportHit(Taken,Source==this ? -2 : FMath::RoundToInt(FRotator::ClampAxis(Angle)),Source->Alias);
+        ReportHit(Taken,Source==this ? -2 : FMath::RoundToInt(FRotator::ClampAxis(Angle)),Source->Alias,Head);
     }
     if (Source != this)
     {
         if (!Source->Replica && S->Now() >= Source->UltEnd) Source->Charge = FMath::Min(100, Source->Charge + (Taken+2)/3);
         auto* Credit=Source->Replica ? Source->Original.Get() : Source;
-        if (IsValid(Credit) && !Credit->Bot) Credit->ReportHit(HP==0 ? -Taken : Taken,-1,Alias);
+        if (IsValid(Credit) && !Credit->Bot) Credit->ReportHit(HP==0 ? -Taken : Taken,-1,Alias,Head);
     }
     if (!HP) S->Frag(this, Source);
 }
@@ -114,13 +128,38 @@ void ARunner::Shoot()
     FVector From = GetActorLocation() + FVector(0,0,66);
     FVector Start = From + View.RotateVector(FVector(46,15,-11));
     FCollisionQueryParams Query(SCENE_QUERY_STAT(RelayRay), false, this);
+    if (Tool==Eagle)
+    {
+        FireAt=Clock+(Bot ? .62f : .17f);
+        const float Cone=EagleSpread(Clock);
+        FocusAt=Clock+FMath::Min(MaxBloom,Cone+4.4f)/BloomRecovery;
+        const FVector Axis=View.Vector();
+        const FVector Direction=Cone>0 ? FMath::VRandCone(Axis,FMath::DegreesToRadians(Cone)) : Axis;
+        const FVector End=From+Direction*11000.;
+        FHitResult Contact;
+        const bool Blocked=GetWorld()->LineTraceSingleByChannel(Contact,From,End,ECC_Visibility,Query);
+        Effect(Start,Blocked ? Contact.ImpactPoint : End,EagleTrace);
+        if (auto* VictimPawn=Cast<ARunner>(Contact.GetActor()); Foe(VictimPawn))
+        {
+            const bool Head=VictimPawn->HeadOnLine(From,End);
+            const int Damage=EagleDamage(FVector::Dist(GetActorLocation(),VictimPawn->GetActorLocation()),Head);
+            VictimPawn->Hit(Damage*(Double?2:1),this,Head,Head);
+        }
+        return;
+    }
     FireAt = Clock + (Tool == Pulse ? .122f : Tool == Fan ? .67f : Tool==Blade ? .37f : .76f) * (Bot ? 2.05f : 1.f);
     if (Tool==Blade)
     {
         const FVector End=From+View.Vector()*190;
         FHitResult Contact;
         if (GetWorld()->SweepSingleByChannel(Contact,From,End,FQuat::Identity,ECC_Visibility,FCollisionShape::MakeSphere(29),Query))
-            if (auto* P=Cast<ARunner>(Contact.GetActor())) P->Hit(Double ? 130 : 65,this);
+        {
+            if (auto* P=Cast<ARunner>(Contact.GetActor()))
+            {
+                const bool Head=P->HeadOnLine(From,End);
+                P->Hit((Head?105:65)*(Double?2:1),this,Head);
+            }
+        }
         Effect(Start,End,Slash);
         return;
     }
@@ -136,11 +175,12 @@ void ARunner::Shoot()
             if (Ball) Ball->Flight = Aim.Vector()*3300;
         }
         Effect(Start,Start,Launch);
-        if (--Orbs <= 0) { Orbs = 0; Kit = Pulse; }
+        if (--Orbs <= 0) { Orbs = 0; Kit = Eagle; }
         return;
     }
     const int Count = Tool == Fan ? 9 : 1;
-    TMap<ARunner*, int, TInlineSetAllocator<8>> Impacts;
+    struct FVolley { int Damage=0; bool Head=false; };
+    TMap<ARunner*, FVolley, TInlineSetAllocator<8>> Impacts;
     for (int n = 0; n < Count; ++n)
     {
         FRotator Aim = View;
@@ -153,14 +193,20 @@ void ARunner::Shoot()
         FHitResult Contact;
         if (GetWorld()->LineTraceSingleByChannel(Contact,From,End,ECC_Visibility,Query))
         {
-            End = Contact.ImpactPoint;
-            auto* P = Cast<ARunner>(Contact.GetActor());
-            if (Foe(P)) Impacts.FindOrAdd(P)+=(Tool==Fan ? 13 : 18)*(Double ? 2 : 1);
+            auto* P=Cast<ARunner>(Contact.GetActor());
+            if (Foe(P))
+            {
+                auto& Volley=Impacts.FindOrAdd(P);
+                const bool Head=P->HeadOnLine(From,End);
+                Volley.Head|=Head;
+                Volley.Damage+=(Tool==Fan ? (Head?20:13) : (Head?36:18))*(Double?2:1);
+            }
+            End=Contact.ImpactPoint;
         }
         if (n == 0 || n % 2 == 1) Effect(Start, End, n ? Pellet : Tool);
     }
-    for (const auto& Pair : Impacts) Pair.Key->Hit(Pair.Value,this);
-    if (Tool == Fan && --Shards <= 0) { Shards = 0; Kit = Pulse; }
+    for (const auto& Pair : Impacts) Pair.Key->Hit(Pair.Value.Damage,this,Pair.Value.Head);
+    if (Tool == Fan && --Shards <= 0) { Shards = 0; Kit = Eagle; }
 }
 
 ARelayOrb::ARelayOrb()
@@ -191,13 +237,16 @@ void ARelayOrb::Tick(float Dt)
     FHitResult Hit;
     if (GetWorld()->SweepSingleByChannel(Hit,A,B,FQuat::Identity,ECC_Visibility,FCollisionShape::MakeSphere(10),Query))
     {
-        P->Pop(Hit.Location + Hit.Normal * 4);
+        auto* Direct=Cast<ARunner>(Hit.GetActor());
+        // Test a short continuation past the capsule. Splash by itself is never critical.
+        const bool Head=Direct && Direct->HeadOnLine(A,Hit.Location+Flight.GetSafeNormal()*80.,10.);
+        P->Pop(Hit.Location + Hit.Normal * 4,Head ? Direct : nullptr);
         Destroy();
     }
     else SetActorLocation(B);
 }
 
-void ARunner::Pop(FVector Center)
+void ARunner::Pop(FVector Center, ARunner* DirectHead)
 {
     auto* S = GetWorld()->GetGameState<ARelayState>();
     if (S->Phase != Live) return;
@@ -217,7 +266,8 @@ void ARunner::Pop(FVector Center)
             FVector KickDir = (Gap.GetSafeNormal()+FVector(0,0,.4)).GetSafeNormal();
             LaunchCharacter(KickDir*Force*1760, false, false);
         }
-        P->Hit(FMath::RoundToInt(Force * (P == this ? 23. : 122.)), this);
+        const bool Head=P==DirectHead && P!=this;
+        P->Hit(FMath::RoundToInt(Force * (P==this ? 23. : Head ? 183. : 122.)),this,Head);
     }
 }
 
@@ -246,8 +296,9 @@ void ARunner::Think(float Dt)
         Firing = Mark && FMath::FRand() > .15f;
         if (Mark)
         {
-            Kit = Orbs > 0 && Best > 410 && Best < 1850 ? Orb : Shards > 0 && Best < 780 ? Fan : Pulse;
+            Kit = Orbs > 0 && Best > 410 && Best < 1850 ? Orb : Shards > 0 && Best < 780 ? Fan : Best>1800 ? Eagle : Pulse;
             FVector Aim = Mark->GetActorLocation() - Here - FVector(0,0,66);
+            if (Kit==Eagle && FMath::FRand()<.30f) Aim.Z+=61;
             if (Kit == Orb) Aim += Mark->GetVelocity() * (Best/3400.) - FVector(0,0,48);
             const float Spread = FMath::Min(6.f, float(2300/FMath::Max(1.,Best)) + 1.55f);
             FRotator View = Aim.Rotation() + FRotator(FMath::FRandRange(-Spread,Spread), FMath::FRandRange(-Spread,Spread),0);
@@ -292,7 +343,7 @@ void ARunner::Think(float Dt)
 namespace
 {
     constexpr int Rate=32000;
-    constexpr int PickupCue=12;
+    constexpr int PickupCue=14;
     TArray<int16> Bank[PickupCue+Core+1];
     // Distinct two/three-note motifs, generated once and heard by the collector only.
     void MakePickupSound(int Kind)
@@ -326,8 +377,8 @@ namespace
 void Relay::WarmAudio()
 {
     if (!Bank[0].IsEmpty()) return;
-    const float Seconds[]={.21f,.42f,.34f,.65f,.24f,.32f,.52f,.21f,.105f,.23f,.22f,.31f};
-    const float Tones[]={126,89,72,48,342,112,294,660,1320,125,188,880};
+    const float Seconds[]={.21f,.42f,.34f,.65f,.24f,.32f,.52f,.21f,.105f,.23f,.22f,.31f,.39f,.20f};
+    const float Tones[]={126,89,72,48,342,112,294,660,1320,125,188,880,94,1580};
     for (int Kind=Med; Kind<=Core; ++Kind) MakePickupSound(Kind);
     for (int K=0; K<PickupCue; ++K)
     {
@@ -343,12 +394,14 @@ void Relay::WarmAudio()
             Mid+=.45f*(White-Mid);
             const float Tail=FMath::Square(1-X);
             const float Snap=FMath::Exp(-T*155);
-            const bool Bell=K==6 || K==7 || K==8 || K==11;
+            const bool Bell=K==6 || K==7 || K==8 || K==11 || K==CriticalCue;
             Phase+=2*PI/Rate*Tones[K]*(Bell ? (K==8 ? 1.f : X<.43f ? 1.f : 1.5f) :
                 .75f+1.9f*FMath::Exp(-35*T)+4*Snap);
             float V;
             if (Bell)
                 V=.48f*FMath::Sin(Phase)+.24f*FMath::Sin(Phase*1.505f)+.17f*FMath::Sin(Phase*2.35f)+.32f*White*Snap;
+            else if (K==EagleTrace)
+                V=.78f*FMath::Sin(Phase)*FMath::Exp(-5*X)+.68f*White*Snap+1.15f*(Mid-Low)*FMath::Exp(-T*29)+1.4f*Low+.19f*FMath::Sin(Phase*3.17f)*FMath::Exp(-T*16);
             else if (K==10)
                 V=FMath::Sin(PI*X)*(Mid-Low)*1.8f+.12f*FMath::Sin(Phase);
             else
@@ -387,16 +440,19 @@ void Relay::Sound(UWorld* World, int Cue, FVector Pos, bool Local)
         Player->StopDelayed(Wave->Duration+.03f);
 }
 
-void ARunner::ReportHit_Implementation(int32 Amount,int32 Direction,const FString& Name)
+void ARunner::ReportHit_Implementation(int32 Amount,int32 Direction,const FString& Name,bool Head)
 {
     const float Clock=GetWorld()->GetTimeSeconds();
     if (Direction==-1)
     {
-        Dealt=(Clock-MarkAt<.23f && Victim==Name ? Dealt : 0)+FMath::Abs(Amount);
+        const bool Combine=Clock-MarkAt<.15f && Victim==Name;
+        Dealt=(Combine ? Dealt : 0)+FMath::Abs(Amount);
+        HeadMark=Head || (Combine && HeadMark);
+        FragsAt=-10;
         Victim=Name;
         if (Amount<0) FragsAt=Clock;
         MarkAt=Clock;
-        Relay::Sound(GetWorld(),Amount<0 ? 11 : 8,GetActorLocation(),true);
+        Relay::Sound(GetWorld(),Amount<0 ? 11 : Head ? CriticalCue : 8,GetActorLocation(),true);
     }
     else
     {
@@ -411,13 +467,13 @@ void ARunner::ReportHit_Implementation(int32 Amount,int32 Direction,const FStrin
 void ARunner::Effect_Implementation(FVector_NetQuantize From, FVector_NetQuantize To, int32 FX)
 {
     if (GetNetMode() == NM_DedicatedServer) return;
-    const bool Shooting=FX<=Launch || FX==Slash;
+    const bool Shooting=FX<=Launch || FX==Slash || FX==EagleTrace;
     const bool Local=Shooting && IsPlayerControlled() && IsLocallyControlled();
     if (Shooting)
     {
         Kick=1;
         ShotAt=GetWorld()->GetTimeSeconds();
-        ShotKit=FX;
+        ShotKit=FX==Slash ? Blade : FX==EagleTrace ? Eagle : FX;
     }
     if (FX!=Pellet && FX!=Impact) Relay::Sound(GetWorld(),FX,From,Local);
     if (FX==Slash || FX==Launch || (FX==Impact && IsLocallyControlled() && IsPlayerControlled() && !BodyShown)) return;
