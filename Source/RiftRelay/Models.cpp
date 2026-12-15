@@ -85,6 +85,28 @@ void ARunner::BuildModel()
     }
     // Asher's split obsidian mantle and ember inlays echo the mirrored stances.
     AsherSuit=Joint(Model,{});
+    // Roll's signature five-pip backpack and rotating halo.
+    RollSuit=Joint(Model,{});
+    const auto Jade=Ink(0x10ac88), Lime=Ink(0xafff47)*2.5;
+    Put(RollSuit,0,{-39,0,26},{18,50,50},Metal,FRotator(0,0,45));
+    Put(RollSuit,0,{-49,0,26},{4,44,44},Jade,FRotator(0,0,45));
+    Put(RollSuit,1,{-52,0,26},{3,8,8},Lime,Zero,true);
+    for (double Sign : {-1.,1.})
+    {
+        Put(RollSuit,1,{-52,Sign*17,26},{3,8,8},Lime,Zero,true);
+        Put(RollSuit,1,{-52,0,26+Sign*17},{3,8,8},Lime,Zero,true);
+        Put(RollSuit,0,{-1,Sign*32,47},{32,29,13},Jade,FRotator(0,0,-Sign*16));
+        Put(RollSuit,0,{3,Sign*32,53},{21,18,4},Lime,FRotator(0,0,-Sign*16),true);
+        Put(RollSuit,2,{0,Sign*28,64},{26,26,10},Jade,FRotator(0,0,90));
+    }
+    AuraRing=Joint(Model,{});
+    for (int i=0;i<12;++i)
+    {
+        const FRotator Facing(0,i*30.,0);
+        const auto Radial=Facing.Vector()*68.;
+        Put(AuraRing,0,Radial,{2,25,2.4},Lime,Facing,true);
+        if (!(i%2)) Put(AuraRing,0,Radial+FVector(0,0,10),{2,8,8},Light,FRotator(0,i*30.,45),true);
+    }
     const auto Ember=Ink(0xff541b)*2.6f;
     Put(AsherSuit,0,{-28,0,65},{8,29,37},Black,FRotator(12,0,0));
     Put(AsherSuit,0,{-33,0,65},{3,13,13},Ember,FRotator(0,0,45),true);
@@ -245,9 +267,20 @@ void ARunner::Animate(float Dt)
     const float Stagger=FMath::Clamp((SparkUntil-S->Now())/.21f,0.f,1.f);
     const bool Struck=Stagger>.60f;
     const int Mode=AsherMode(S->Now());
-    const int Paint = (Mode<<6) + (Teams(S->Rule) ? Side : 1) + Hero*2 + (Ult ? 8 : 0) + (Struck ? 16 : 0);
+    const int Fortune=RollMode(S->Now());
+    const bool Blocked=BlockUntil>GetWorld()->TimeSeconds;
+    const int Paint = (int(Blocked)<<11) + (Fortune<<9) + (Mode<<6) + (Teams(S->Rule) ? Side : 1) + Hero*2 + (Ult ? 16 : 0) + (Struck ? 32 : 0);
     if (Show)
     {
+        if (RollSuit->IsVisible()!=(Hero==RollHero)) RollSuit->SetVisibility(Hero==RollHero,true);
+        const bool Aura=Hero==RollHero && Alive && S->Now()<AuraUntil;
+        if (AuraRing->IsVisible()!=Aura) AuraRing->SetVisibility(Aura,true);
+        if (Aura)
+        {
+            const float T=S->Now();
+            AuraRing->SetRelativeTransform(FTransform(FRotator(9,T*112,0),
+                FVector(0,0,12+24*FMath::Sin(T*3)),FVector(Blocked?1.18:1.)));
+        }
         if (AsherSuit->IsVisible()!=(Hero==Asher)) AsherSuit->SetVisibility(Hero==Asher,true);
         for (int i=0; i<Crest.Num(); ++i)
             if (Crest[i]->IsVisible() != (Hero == i%3)) Crest[i]->SetVisibility(Hero == i%3);
@@ -255,6 +288,7 @@ void ARunner::Animate(float Dt)
     if (LastPaint != Paint)
     {
         const auto Color = Struck ? FLinearColor::White*6 : Replica ? Ink(0xb467ff)*3 :
+            Blocked ? Ink(0xc5ff88)*5 : Fortune==Insurance ? Ink(0x3cffe2)*2 : Fortune==Jackpot ? Ink(0xff47ad)*2 :
             Mode==AsherGuard ? Ink(0x54ecff)*2 : Mode==AsherSurge ? Ink(0xff6116)*2 : Ult ? Ink(0xffda19)*2 : (Teams(S->Rule) || !IsPlayerControlled() || !IsLocallyControlled() ? Relay::Side(Paint%2) : Ink(0x169f9b));
         for (auto C : Plates) Tint(C,Color,true);
         Plates[1]->SetRelativeScale3D(Hero == 0 ? FVector(.17,.41,.58) : FVector(.32,.54,.35));
@@ -271,14 +305,17 @@ void ARunner::Animate(float Dt)
         FVector(-8*Flinch-52*Fall,Lean*18*Fall,PoseOffset()-5*Flinch-(86.+2.*PoseOffset())*Fall*Fall+24*Fall*Scale),FVector(Scale)));
     if (BladeGrip->IsVisible()!=(LastKit==Blade)) BladeGrip->SetVisibility(LastKit==Blade,true);
     // Wind up, cut across the view, then roll the wrist back into guard.
-    const float Age=ShotKit==Blade ? float(GetWorld()->TimeSeconds-ShotAt) : 1.f;
+    const float Elapsed=ShotKit==Blade ? float(GetWorld()->TimeSeconds-ShotAt) : 1.f;
+    const float Age=HeavySwing ? 1.f : Elapsed*.36f/LightInterval;
+    const float Pull=HeavySwing ? FMath::SmoothStep(0.f,.09f,Elapsed)*(1-FMath::SmoothStep(.09f,.18f,Elapsed)) : 0.f;
+    const float Strike=HeavySwing ? FMath::SmoothStep(.08f,.2f,Elapsed)*(1-FMath::SmoothStep(.25f,.69f,Elapsed)) : 0.f;
     const float Wind=FMath::SmoothStep(0.f,.055f,Age)*(1-FMath::SmoothStep(.055f,.14f,Age));
     const float Cut=FMath::SmoothStep(.045f,.17f,Age)*(1-FMath::SmoothStep(.19f,.36f,Age));
     const float Reach=FMath::Sin(PI*FMath::Clamp((Age-.025f)/.22f,0.f,1.f));
     if (LastKit==Blade)
     {
-        BladeGrip->SetRelativeRotation(FRotator(48-75*Dip+24*Wind-62*Cut,6+31*Wind-67*Cut,-38*Reach));
-        BladeGrip->SetRelativeLocation(FVector(32+14*Reach,14-24*Cut,13+17*Wind-7*Cut));
+        BladeGrip->SetRelativeRotation(FRotator(48-75*Dip+24*Wind-62*Cut+24*Pull-52*Strike,6+31*Wind-67*Cut-14*Strike,-38*Reach+64*Strike));
+        BladeGrip->SetRelativeLocation(FVector(32+14*Reach-16*Pull+28*Strike,14-24*Cut-7*Strike,13+17*Wind-7*Cut+10*Strike));
     }
     Grip->SetRelativeRotation(FRotator(-56*Dip-25*Fall+11*Kick,8*Dip,14*Dip));
     float Run = FMath::Min(1.f,float(GetVelocity().Size2D()/RunSpeed));
@@ -303,10 +340,10 @@ void ARunner::Animate(float Dt)
     {
         const double Bob=GetCharacterMovement()->IsMovingOnGround() ? Swing : 0.;
         const double Lift=FMath::Clamp(GetVelocity().Z/740.,-1.,1.);
-        const auto Wrist=FRotator(-8-13*Wind-42*Reach+34*Cut+35*Dip,
-            -7+18*Wind-34*Cut,12+Bob*2+21*Wind-44*Reach-24*Cut+16*Dip);
-        const FVector Palm(39-4*Wind+13*Reach-5*Dip,17+1.15*Bob+5*Wind-32*Cut+8*Dip,
-            -18+.75*FMath::Abs(Bob)-1.9*Lift+9*Wind+10*Reach-3*Cut-46*Dip);
+        const auto Wrist=FRotator(-8-13*Wind-42*Reach+34*Cut+35*Dip+16*Pull-69*Strike,
+            -7+18*Wind-34*Cut+12*Pull-7*Strike,12+Bob*2+21*Wind-44*Reach-24*Cut+16*Dip-51*Strike);
+        const FVector Palm(39-4*Wind+13*Reach-5*Dip-11*Pull+24*Strike,17+1.15*Bob+5*Wind-32*Cut+8*Dip+6*Pull-9*Strike,
+            -18+.75*FMath::Abs(Bob)-1.9*Lift+9*Wind+10*Reach-3*Cut-46*Dip-3*Pull+9*Strike);
         Edge->SetRelativeTransform(FTransform(Wrist,Palm));
         // The elbow stays low on the right while the wrist rolls through the cut.
         const FVector Elbow=Wrist.UnrotateVector(FVector(15,26,-32-44*Dip)-Palm);

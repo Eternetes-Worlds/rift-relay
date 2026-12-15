@@ -30,10 +30,11 @@ void ARelayState::TestTick()
     }
     auto* GM = GetWorld()->GetAuthGameMode<ARelayMode>();
     auto Players = Roster();
-    auto Expect = [](bool Ok, const TCHAR* Case)
+    bool Failed=false;
+    auto Expect = [&Failed](bool Ok, const TCHAR* Case)
     {
         if (Ok) { UE_LOG(LogTemp, Display, TEXT("RR PASS %s"), Case); }
-        else { UE_LOG(LogTemp, Error, TEXT("RR FAIL %s"), Case); FPlatformMisc::RequestExitWithStatus(false, 1); }
+        else { Failed=true; UE_LOG(LogTemp, Error, TEXT("RR FAIL %s"), Case); FPlatformMisc::RequestExitWithStatus(false, 1); }
     };
     if (Players.Num() < 4) { Expect(false,TEXT("need 4 pilots")); return; }
     auto* A = Players[0];
@@ -249,17 +250,22 @@ void ARelayState::TestTick()
             Expect(A->Hero==B->Hero && A->Charge==0 && A->UltEnd>Now(),TEXT("Twin borrow"));
             A->ClearPower();
             Expect(A->Hero==2 && A->Kit==Blade,TEXT("Twin restore"));
+            B->SetActorRotation(FRotator(0,180,0));
             A->Shoot();
-            Expect(B->HP==35 && A->Dealt==65,TEXT("Edge and hit feedback"));
+            Expect(B->HP==66 && A->Dealt==34 && !A->HeadMark,TEXT("Edge and hit feedback"));
             // Exercise both stances on real pilots before the next map reset.
             SetPhase(Ready,3);
             PC->Row=2;
             PC->Hero=0;
             PC->Change(-1);
+            Expect(PC->Hero==RollHero,TEXT("Roll in menu"));
+            PC->Change(-1);
             A->ChooseHero(PC->Hero);
             Expect(A->Hero==Asher && A->NextHero==Asher,TEXT("Asher selected from menu"));
             PC->Change(1);
-            Expect(PC->Hero==0,TEXT("Asher menu wraps to Kite"));
+            Expect(PC->Hero==RollHero,TEXT("Roll follows Asher"));
+            PC->Change(1);
+            Expect(PC->Hero==0,TEXT("Roll menu wraps to Kite"));
             SetPhase(Live,60);
             A->HP=B->HP=100;
             A->Armor=B->Armor=0;
@@ -471,8 +477,9 @@ void ARelayState::TestTick()
             Expect(B->HP==67 && A->Dealt==33 && A->HeadMark,TEXT("Prism mixed volley 20 head + 13 body"));
             FireAtTarget(Fan,1500,0);
             Expect(B->HP==87 && !A->HeadMark,TEXT("Prism central body cluster 13"));
+            B->SetActorRotation(FRotator(0,180,0));
             FireAtTarget(Blade,150,61,100);
-            Expect(A->HeadMark && A->Dealt==105,TEXT("Edge head 105"));
+            Expect(!A->HeadMark && A->Dealt==34,TEXT("Edge cannot deal head damage"));
             FireAtTarget(Eagle,600,61,100);
             Expect(B->HP==0 && A->HeadMark && A->Kills==1,TEXT("close armored one shot"));
             A->Fifth();
@@ -1017,6 +1024,90 @@ void ARelayState::TestTick()
             Key(EKeys::W,false);
             Key(EKeys::D,false);
             Key(EKeys::SpaceBar,false);
+            GM->BeginMatch(DM,3,50,5,0,0);
+            SetPhase(Live,300);
+            BackAt.Init(Now()+60,Items().Num());
+            TestTime=Now()+.15f;
+            break;
+        }
+        case 78:
+        {
+            A->First();
+            PC->SetControlRotation(FRotator::ZeroRotator);
+            B->ProtectedUntil=0;
+            auto Strike=[&](bool Heavy,double Distance,bool Rear)
+            {
+                B->SetActorLocation(A->GetActorLocation()+FVector(Distance,0,0));
+                B->SetActorRotation(FRotator(0,Rear ? 0 : 180,0));
+                B->HP=300;
+                A->FireAt=0;
+                A->MarkAt=-10;
+                // InputKey queues the event until the next frame. Call the bound
+                // handlers synchronously here. RRNetCheck also tests the bindings.
+                if (Heavy) { A->HeavyDown(); A->HeavyUp(); }
+                else { A->FireDown(); A->FireUp(); }
+                return 300-B->HP;
+            };
+            Expect(Strike(false,150,false)==34 && !A->HeadMark && !A->HeavySwing &&
+                FMath::IsNearlyEqual(A->FireAt,Now()+LightInterval,.001f),TEXT("light click at head height"));
+            Expect(Strike(true,150,false)==80 && !A->HeadMark && A->HeavySwing &&
+                FMath::IsNearlyEqual(A->FireAt,Now()+HeavyInterval,.001f),TEXT("heavy click and recovery"));
+            A->FireDown();
+            A->FireUp();
+            Expect(B->HP==220 && !A->HeavyHeld,TEXT("shared cooldown across buttons"));
+            Expect(Strike(false,150,true)==85 && Strike(true,150,true)==200,TEXT("rear arc bonus for both attacks"));
+            Expect(Strike(true,235,false)==0 && Strike(false,235,false)==34,TEXT("light reaches beyond heavy"));
+            Expect(Strike(false,274,false)==0,TEXT("normal reach limit"));
+            A->Charge=100;
+            A->Ability(true);
+            Expect(Strike(false,274,false)==43 && Strike(true,213,false)==100 && Strike(true,150,true)==250,
+                TEXT("Kite Q extends both attacks and stacks with rear bonus"));
+            Expect(A->Pace(Now())==1.10 && A->Pace(Now()+6.1f)==1.,TEXT("Kite speed window"));
+            A->Ability(false);
+            Expect(A->SkillAt<Now()+.66f,TEXT("Kite retains rapid dash"));
+            A->ClearPower();
+            A->Second();
+            A->FireAt=0;
+            A->HeavyDown();
+            Expect(!A->HeavyHeld && !A->FireAt,TEXT("right click ignored outside Edge"));
+            A->HeavyUp();
+            A->Hero=B->Hero=RollHero;
+            A->SkillAt=B->SkillAt=0;
+            A->Charge=100;
+            A->Ability(true);
+            B->Ability(false);
+            Expect(B->AuraUntil>Now()+3.99f && B->SkillAt>Now()+9.99f,TEXT("Roll aura duration and recovery"));
+            Expect(AuraStops(.29999f) && !AuraStops(.30f),TEXT("aura threshold"));
+            B->HP=100;
+            B->Armor=30;
+            B->AuraRandom.Initialize(71);
+            FRandomStream Predicted(71);
+            int Blocks=0;
+            for (int i=0;i<100;++i)
+            {
+                const bool Block=AuraStops(Predicted.FRand());
+                const int Count=A->JackpotHits;
+                B->Hit(12,A,false,false,DamageKind::Shot);
+                if (Block) ++Blocks;
+                if ((Block && (B->HP!=100 || B->Armor!=30 || Count!=A->JackpotHits)) ||
+                    (!Block && (B->HP!=(Count==2 ? 92 : 96) || B->Armor!=(Count==2 ? 14 : 22))))
+                    { Expect(false,TEXT("blocked shots change neither armor nor Jackpot")); break; }
+                B->HP=100;
+                B->Armor=30;
+            }
+            Expect(Blocks>0 && Blocks<100 && A->JackpotHits==(100-Blocks)%3,TEXT("aura and Jackpot across 100 seeded hits"));
+            B->Armor=0;
+            B->Hit(34,A);
+            Expect(B->HP==66,TEXT("aura ignores melee"));
+            B->AuraUntil=0;
+            A->ClearPower();
+            B->Charge=100;
+            B->Alternative();
+            B->Hit(100,A);
+            Expect(B->HP==50 && !B->PowerMode && !B->Falls,TEXT("Insurance saves once"));
+            B->Hit(100,A);
+            Expect(!B->HP && B->Falls==1,TEXT("Insurance spent"));
+            if (Failed) return;
             UE_LOG(LogTemp, Display, TEXT("RR TEST COMPLETE"));
             bTest = false;
             FPlatformMisc::RequestExit(false);

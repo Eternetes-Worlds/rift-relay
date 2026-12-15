@@ -209,7 +209,8 @@ void ARelayState::Respawn(ARunner* P)
     P->Kit = Eagle;
     P->FocusAt = 0;
     P->Hero = P->NextHero;
-    P->Firing = P->Hopping = false;
+    P->Firing = P->HeavyHeld = P->Hopping = false;
+    P->AuraUntil=0;
     P->EndDuel();
     P->ReturnAt = P->SkillAt = P->UltEnd = P->FireAt = P->AnchorUntil = 0;
     P->ThinkAt = P->MoveAt = P->SparkUntil = 0;
@@ -231,7 +232,8 @@ void ARelayState::Frag(ARunner* Lost, ARunner* By)
     if (By && By->Replica) By=By->Original;
     Lost->ClearPower();
     Lost->Falls++;
-    Lost->Firing = false;
+    Lost->Firing = Lost->HeavyHeld = false;
+    Lost->AuraUntil=0;
     Lost->ReturnAt = Survival(Rule) ? 0 : Now() + 2;
     Lost->EndDuel();
     Lost->UltEnd = Lost->AnchorUntil = 0;
@@ -432,6 +434,17 @@ void ARelayState::Tick(float Dt)
                     Other->ForceNetUpdate();
                     TestStep++;
                 }
+                if (TestStep==8 && Other->NextHero==RollHero)
+                {
+                    Respawn(Other);
+                    Other->TeleportTo({-2100,0,94},FRotator::ZeroRotator,false,true);
+                    Other->Charge=100;
+                    auto* Host=CastChecked<ARunner>(GetWorld()->GetFirstPlayerController()->GetPawn());
+                    Host->TeleportTo({-1950,0,94},FRotator(0,180,0),false,true);
+                    Host->GetController()->SetControlRotation(FRotator(0,180,0));
+                    Host->HP=100;
+                    TestStep++;
+                }
                 if (!Other->GetCharacterMovement()->IsFalling()) continue;
                 if (Elapsed>TestTime)
                 {
@@ -535,12 +548,44 @@ void ARelayState::Tick(float Dt)
                 P->Alternative();
                 TestStep++;
             }
-            const bool Passed=P && TestStep==19 && P->AsherMode(Clock)==AsherSurge && P->Pace(Clock)==1.45;
-            if (Passed || Elapsed>26)
+            if (P && TestStep==19 && P->AsherMode(Clock)==AsherSurge && P->Pace(Clock)==1.45)
             {
-                if (!Passed) UE_LOG(LogTemp,Error,TEXT("RR FAIL network Asher step=%d"),TestStep);
-                if (P) UE_LOG(LogTemp,Display,TEXT("RR NETWORK ASHER client step=%d hp=%d armor=%d pace=%.2f"),
-                    TestStep,P->HP,P->Armor,P->Pace(Clock));
+                UE_LOG(LogTemp,Display,TEXT("RR NETWORK ASHER hp=%d pace=%.2f"),P->HP,P->Pace(Clock));
+                P->ChooseHero(RollHero);
+                TestStep++;
+            }
+            if (P && TestStep==20 && P->Hero==RollHero && P->Charge==100)
+            {
+                PC->SetControlRotation(FRotator::ZeroRotator);
+                P->First();
+                P->Ability(false);
+                P->Ability(true);
+                TestTime=Elapsed+.25;
+                TestStep++;
+            }
+            if (P && TestStep==21 && Elapsed>TestTime && P->Kit==Blade && P->AuraUntil>Clock && P->RollMode(Clock)==Jackpot)
+            {
+                PC->InputKey(FInputKeyEventArgs::CreateSimulated(EKeys::LeftMouseButton,IE_Pressed,1.f));
+                PC->InputKey(FInputKeyEventArgs::CreateSimulated(EKeys::LeftMouseButton,IE_Released,0.f));
+                TestStep++;
+            }
+            if (P && TestStep==22 && P->Dealt==34 && !P->HeadMark)
+            {
+                TestTime=Elapsed+.42;
+                TestStep++;
+            }
+            if (P && TestStep==23 && Elapsed>TestTime)
+            {
+                PC->InputKey(FInputKeyEventArgs::CreateSimulated(EKeys::RightMouseButton,IE_Pressed,1.f));
+                PC->InputKey(FInputKeyEventArgs::CreateSimulated(EKeys::RightMouseButton,IE_Released,0.f));
+                TestStep++;
+            }
+            const bool Passed=P && TestStep==24 && P->HeavySwing && P->Dealt==66 && !P->HeadMark && P->Kills>0;
+            if (Passed || Elapsed>29)
+            {
+                if (!Passed) UE_LOG(LogTemp,Error,TEXT("RR FAIL network step=%d"),TestStep);
+                if (P) UE_LOG(LogTemp,Display,TEXT("RR NETWORK ROLL step=%d heavy=%d dealt=%d kills=%d"),
+                    TestStep,int(P->HeavySwing),P->Dealt,P->Kills);
                 UE_LOG(LogTemp,Display,TEXT("RR NETWORK CLIENT phase=%d rule=%d arena=%d pilots=%d items=%d pawn=%s"),Phase,Rule,Built,Roster().Num(),BackAt.Num(),P ? *P->Alias : TEXT("missing"));
                 FPlatformMisc::RequestExitWithStatus(false,Passed ? 0 : 1);
             }

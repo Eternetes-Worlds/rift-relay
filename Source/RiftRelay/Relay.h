@@ -53,14 +53,19 @@ namespace Relay
         const TCHAR* Names[] = { TEXT("Deathmatch"), TEXT("Team Deathmatch"), TEXT("Last Man Standing"), TEXT("Last Team Standing") };
         return Names[FMath::Clamp(Id, 0, 3)];
     }
-    constexpr int Asher=3, HeroCount=4;
+    constexpr int Asher=3, RollHero=4, HeroCount=5;
+    constexpr int Jackpot=1, Insurance=3;
+    constexpr float AuraSeconds=4.f, AuraCooldown=10.f;
+    constexpr float LightInterval=.34f, HeavyInterval=.78f;
+    enum class DamageKind : uint8 { Other, Shot };
+    inline bool AuraStops(float Draw) { return Draw<.30f; }
     // PowerMode 2 is reserved for Twin's borrowed kit.
     constexpr int AsherGuard=1, AsherSurge=3;
     constexpr float AsherDuration=6.f;
     constexpr float DuelCooldown=8.f;
     inline const TCHAR* Hero(int Id)
     {
-        const TCHAR* Names[HeroCount]={TEXT("KITE"),TEXT("ECHO"),TEXT("TWIN"),TEXT("ASHER")};
+        const TCHAR* Names[HeroCount]={TEXT("KITE"),TEXT("ECHO"),TEXT("TWIN"),TEXT("ASHER"),TEXT("ROLL")};
         return Names[FMath::Clamp(Id,0,HeroCount-1)];
     }
     inline const TCHAR* KitName(int Id) { return Id == Pulse ? TEXT("PULSE") : Id == Fan ? TEXT("PRISM") : Id == Orb ? TEXT("NOVA") : Id == Eagle ? TEXT("DESERT EAGLE") : TEXT("EDGE"); }
@@ -80,7 +85,7 @@ namespace Relay
         return Names[FMath::Clamp(Index,0,4)];
     }
     enum EffectType { Tracer=0, Spread=1, Launch=2, Explosion=3, Shift=4, Elimination=5,
-        Power=6, Pellet=7, Slash=10, EagleTrace=12, CriticalCue=13, Impact=20 };
+        Power=6, Pellet=7, Slash=10, EagleTrace=12, CriticalCue=13, HeavySlash=14, Impact=20, AuraBlock=21, SavedByRoll=22 };
     struct Visual
     {
         FVector Origin, End;
@@ -257,6 +262,8 @@ public:
     int Dealt = 0, Received = 0, Bearing = -1;
     bool SelfHit = false, BodyShown = false, HeadMark = false;
     int ShotKit = 0;
+    bool HeavySwing=false;
+    float BlockUntil=0, SaveUntil=0;
     FString Victim;
     UFUNCTION(Client, Unreliable) void ReportHit(int32 Amount, int32 Direction, const FString& Name, bool Head);
     int SavedCells=0, SavedKit=0, SavedShards=0, SavedOrbs=0;
@@ -266,6 +273,8 @@ public:
     UPROPERTY(Transient) TArray<TObjectPtr<USceneComponent>> WeaponModels;
     UPROPERTY(Transient) TArray<TObjectPtr<UStaticMeshComponent>> Crest;
     UPROPERTY(Transient) TObjectPtr<USceneComponent> AsherSuit;
+    UPROPERTY(Transient) TObjectPtr<USceneComponent> RollSuit;
+    UPROPERTY(Transient) TObjectPtr<USceneComponent> AuraRing;
     UPROPERTY(Transient) TArray<TObjectPtr<USceneComponent>> Legs;
     UPROPERTY(Transient) TArray<TObjectPtr<USceneComponent>> Knees;
     UPROPERTY(Transient) TArray<TObjectPtr<USceneComponent>> Boots;
@@ -292,6 +301,15 @@ public:
     virtual void Destroyed() override;
     void EndDuel();
     void TryDuel(float Clock);
+    UPROPERTY(Replicated) float AuraUntil=0;
+    UPROPERTY(Replicated) int32 JackpotHits=0;
+    FRandomStream AuraRandom;
+    bool KiteBoost(float Clock) const { return Hero==0 && UltEnd>Clock; }
+    int RollMode(float Clock) const
+    {
+        if (Hero!=Relay::RollHero || Clock>=UltEnd) return 0;
+        return PowerMode==2 ? Relay::Jackpot : PowerMode;
+    }
     int AsherMode(float Clock) const
     {
         if (Hero!=Relay::Asher || UltEnd<=Clock) return 0;
@@ -300,6 +318,7 @@ public:
     }
     double Pace(float Clock) const
     {
+        if (KiteBoost(Clock)) return 1.10;
         const int Mode=AsherMode(Clock);
         return Mode==Relay::AsherGuard ? .55 : Mode==Relay::AsherSurge ? 1.45 : 1.;
     }
@@ -310,7 +329,7 @@ public:
     UPROPERTY(Replicated) float AnchorUntil = 0;
     UPROPERTY(Transient) TObjectPtr<UStaticMeshComponent> Beacon;
 
-    UFUNCTION(Server, Reliable) void Trigger(bool Down, bool Cancel);
+    UFUNCTION(Server, Reliable) void Trigger(bool Down, bool Cancel, bool Heavy=false);
     UFUNCTION(Server, Reliable) void Select(int32 Choice);
     UFUNCTION(Server, Reliable) void Ability(bool Ultimate);
     UFUNCTION(Server, Reliable) void ChooseHero(int32 Choice);
@@ -320,11 +339,11 @@ public:
     bool Active() const;
     bool Foe(const ARunner* Other) const;
     bool HeadOnLine(FVector Start, FVector End, double Radius = 0) const;
-    void Hit(int Power, ARunner* Source, bool Head=false, bool Pierce=false);
-    void Pop(FVector Center, ARunner* DirectHead=nullptr, bool JumpShot=false);
+    void Hit(int Power, ARunner* Source, bool Head=false, bool Pierce=false, Relay::DamageKind Kind=Relay::DamageKind::Other);
+    void Pop(FVector Center, ARunner* DirectHit=nullptr, bool JumpShot=false, bool HeadHit=false);
     UFUNCTION(NetMulticast, Unreliable) void SurfaceHit(FVector_NetQuantize10 Point, FVector_NetQuantizeNormal Normal, bool Blast);
     FRandomStream ShotRandom;
-    void Shoot();
+    void Shoot(bool Heavy=false);
     void Think(float Dt);
     void Pickup();
     void BuildModel();
@@ -337,6 +356,8 @@ public:
     void Release();
     void FireDown();
     void FireUp();
+    void HeavyDown();
+    void HeavyUp();
     void First();
     void Second();
     void Third();
@@ -344,7 +365,7 @@ public:
     void Reverse();
     void Skill();
     void Ultimate();
-    bool Firing = false, Hopping = false;
+    bool Firing = false, HeavyHeld = false, Hopping = false;
     float QueuedOrbUntil = -1;
     float JumpBufferedUntil = -1;
     float FireAt = 0, PadAt = 0, ThinkAt = 0, MoveAt = 0, JumpAt = 0;

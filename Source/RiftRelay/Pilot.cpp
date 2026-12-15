@@ -536,7 +536,11 @@ void ARunner::OnEndCrouch(float Adjust, float Scaled)
 void ARunner::BeginPlay()
 {
     Super::BeginPlay();
-    if (HasAuthority()) ShotRandom.GenerateNewSeed();
+    if (HasAuthority())
+    {
+        ShotRandom.GenerateNewSeed();
+        AuraRandom.GenerateNewSeed();
+    }
     if (GetNetMode() != NM_DedicatedServer) BuildModel();
 }
 
@@ -565,6 +569,8 @@ void ARunner::GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& OutLifetimeP
     DOREPLIFETIME(ARunner, Charge);
     DOREPLIFETIME(ARunner, SkillAt);
     DOREPLIFETIME(ARunner, UltEnd);
+    DOREPLIFETIME(ARunner, AuraUntil);
+    DOREPLIFETIME_CONDITION(ARunner, JackpotHits, COND_OwnerOnly);
     DOREPLIFETIME_CONDITION(ARunner, DuelOpponent, COND_OwnerOnly);
     DOREPLIFETIME(ARunner, ReturnAt);
     DOREPLIFETIME(ARunner, ProtectedUntil);
@@ -631,6 +637,8 @@ void ARunner::SetupPlayerInputComponent(UInputComponent* Input)
     Input->BindAxis("Look", this, &ARunner::Look);
     Input->BindKey(EKeys::SpaceBar, IE_Pressed, this, &ARunner::Hop);
     Input->BindKey(EKeys::SpaceBar, IE_Released, this, &ARunner::Release);
+    Input->BindKey(EKeys::RightMouseButton, IE_Pressed, this, &ARunner::HeavyDown);
+    Input->BindKey(EKeys::RightMouseButton, IE_Released, this, &ARunner::HeavyUp);
     Input->BindKey(EKeys::LeftMouseButton, IE_Pressed, this, &ARunner::FireDown);
     Input->BindKey(EKeys::LeftMouseButton, IE_Released, this, &ARunner::FireUp);
     Input->BindKey(EKeys::One, IE_Pressed, this, &ARunner::First);
@@ -664,6 +672,8 @@ void ARunner::Hop()
 void ARunner::Release() { Hopping = false; StopJumping(); }
 void ARunner::FireDown() { if (Active()) Trigger(true,false); }
 void ARunner::FireUp() { Trigger(false,false); }
+void ARunner::HeavyDown() { if (Active() && Kit==Blade) Trigger(true,false,true); }
+void ARunner::HeavyUp() { Trigger(false,false,true); }
 void ARunner::First() { if (Active()) Select(Slots[0]); }
 void ARunner::Second() { if (Active()) Select(Slots[1]); }
 void ARunner::Third() { if (Active()) Select(Slots[2]); }
@@ -691,6 +701,7 @@ void ARunner::ResetControls_Implementation()
 {
     MessageUntil=-1;
     HurtAt=-10;
+    BlockUntil=SaveUntil=0;
     Received=0;
     HintKit=INDEX_NONE;
     JumpBufferedUntil=-1;
@@ -699,11 +710,17 @@ void ARunner::ResetControls_Implementation()
 }
 void ARunner::Skill() { if (Active()) Ability(false); }
 void ARunner::Ultimate() { if (Active()) Ability(true); }
-void ARunner::Trigger_Implementation(bool Down, bool Cancel)
+void ARunner::Trigger_Implementation(bool Down, bool Cancel, bool Heavy)
 {
-    Firing = Down && Active();
-    if (Cancel) QueuedOrbUntil=-1;
-    if (!Firing) return;
+    if (Cancel)
+    {
+        HeavyHeld=Firing=false;
+        QueuedOrbUntil=-1;
+        return;
+    }
+    if (Heavy) HeavyHeld=Down && Kit==Blade && Active();
+    else Firing=Down && Active();
+    if (!Down || (Heavy ? !HeavyHeld : !Firing)) return;
     const float Clock=GetWorld()->GetGameState<ARelayState>()->Now();
     if (Kit==Orb)
     {
@@ -712,14 +729,14 @@ void ARunner::Trigger_Implementation(bool Down, bool Cancel)
         if (FireAt<=Clock+.15f) QueuedOrbUntil=FMath::Max(Clock,FireAt)+.10f;
         return;
     }
-    if (Clock>=FireAt) Shoot();
+    if (Clock>=FireAt) Shoot(HeavyHeld);
     if (Kit==Eagle) Firing=false;
 }
 
 void ARunner::Select_Implementation(int32 Choice)
 {
     if (!Active()) return;
-    if (Owns(Choice) && Kit!=Choice) { QueuedOrbUntil=-1; Kit=Choice; }
+    if (Owns(Choice) && Kit!=Choice) { QueuedOrbUntil=-1; HeavyHeld=false; Kit=Choice; }
 }
 
 void ARunner::ChooseHero_Implementation(int32 Choice)
@@ -736,6 +753,7 @@ void ARunner::ClearPower()
     if (PowerMode==2 && Hero!=2)
     {
         Hero=2;
+        AuraUntil=0;
         Kit=SavedKit;
         Cells=SavedCells;
         Shards=SavedShards;
@@ -744,6 +762,7 @@ void ARunner::ClearPower()
     }
     UltEnd=0;
     PowerMode=0;
+    JackpotHits=0;
 }
 
 void ARunner::RemoveCopy()
@@ -762,7 +781,13 @@ void ARunner::Alternative_Implementation()
     const auto Here=GetActorLocation();
     // Instant ultimates (including Kite's wave) must cancel before dealing damage.
     if (Hero!=2) EndDuel();
-    if (Hero==Asher)
+    if (Hero==RollHero)
+    {
+        PowerMode=Insurance;
+        UltEnd=Clock+7.f;
+        ForceNetUpdate();
+    }
+    else if (Hero==Asher)
     {
         PowerMode=AsherSurge;
         UltEnd=Clock+AsherDuration;
@@ -856,15 +881,22 @@ void ARunner::Ability_Implementation(bool Ult)
         }
         EndDuel();
         Charge=0;
-        PowerMode=Hero==Asher ? AsherGuard : 1;
-        UltEnd=Clock+(Hero==Asher ? AsherDuration : Hero==2 ? 16 : Hero==0 ? 6 : 5);
-        if (Hero!=Asher) SkillAt=0;
+        JackpotHits=0;
+        PowerMode=Hero==Asher ? AsherGuard : Hero==RollHero ? Jackpot : 1;
+        UltEnd=Clock+(Hero==Asher ? AsherDuration : Hero==2 ? 16 : Hero==1 ? 5 : 6);
+        if (Hero!=Asher && Hero!=RollHero) SkillAt=0;
         ForceNetUpdate();
         Effect(GetActorLocation(),GetActorLocation(),6);
         return;
     }
     if (Clock < SkillAt) return;
-    if (Hero==Asher)
+    if (Hero==RollHero)
+    {
+        AuraUntil=Clock+AuraSeconds;
+        SkillAt=Clock+AuraCooldown;
+        ForceNetUpdate();
+    }
+    else if (Hero==Asher)
     {
         TryDuel(Clock);
     }
@@ -943,6 +975,6 @@ void ARunner::Tick(float Dt)
     if (Bot) Think(Dt);
     if (!Replica) Pickup();
     const bool Tap=Kit==Orb && QueuedOrbUntil>=S->Now();
-    if ((Tap || (Firing && (Bot || Kit!=Eagle))) && S->Now() >= FireAt) Shoot();
+    if ((Tap || (HeavyHeld && Kit==Blade) || (Firing && (Bot || Kit!=Eagle))) && S->Now() >= FireAt) Shoot(HeavyHeld);
     if (GetActorLocation().Z < -400) { HP = 0; S->Frag(this, this); }
 }
