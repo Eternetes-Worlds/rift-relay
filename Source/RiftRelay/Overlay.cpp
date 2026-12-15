@@ -20,6 +20,60 @@ namespace
     const FLinearColor White = Ink(0xfff9f0), Muted = Ink(0xa6bdd2), Sun = Ink(0xffc247);
     const FLinearColor Night = Ink(0x101b30), Deep = Ink(0x192c43), Mint = Ink(0x63efd0);
     FLinearColor Fade(FLinearColor C, float A) { C.A=A; return C; }
+    // Build one translucent edge texture. Reuse it for hits of every strength.
+    UTexture2D* MakeDamageMask()
+    {
+        constexpr int W=896, H=504;
+        TArray<FColor> Pixels;
+        Pixels.SetNumUninitialized(W*H);
+        for (int y=0;y<H;++y)
+        for (int x=0;x<W;++x)
+        {
+            const float u=(x+.5f)/W, v=(y+.5f)/H;
+            const float dx=FMath::Min(u,1-u), dy=FMath::Min(v,1-v);
+            const float Depth=FMath::Min(dx*1.5f,dy);
+            const float Corner=1.f-FMath::SmoothStep(.02f,.45f,dx+dy);
+            if (Depth>.34f) { Pixels[y*W+x]=FColor::Transparent; continue; }
+            const FVector2D UV(u*12.,v*6.75);
+            const float Noise=FMath::PerlinNoise2D(UV)+.43f*FMath::PerlinNoise2D(UV*3.8)
+                +.22f*FMath::PerlinNoise2D(UV*11.4)+.12f*FMath::PerlinNoise2D(UV*33.);
+            const float Edge=Depth-.085f*Corner;
+            const float Fog=1.f-FMath::SmoothStep(-.045f,.26f,Edge+.07f*Noise);
+            const float Clot=1.f-FMath::SmoothStep(.02f,.09f,Edge+.15f*Noise);
+            const float Alpha=FMath::Clamp(.69f*Fog+.31f*Clot,0.f,1.f);
+            const float Red=FMath::Clamp(215.f-115.f*Clot+64.f*Noise,55.f,240.f);
+            Pixels[y*W+x]=FColor(uint8(Red),4,17,uint8(255*Alpha));
+        }
+        // Asymmetric clusters of fine droplets stay outside the aiming area.
+        FRandomStream Rng(3914);
+        for (int i=0;i<66;++i)
+        {
+            const int SideIndex=i%4;
+            const float Along=Rng.FRand(), Inset=Rng.FRandRange(.018f,.17f);
+            const float X=W*(SideIndex<2 ? (SideIndex ? Inset : 1-Inset) : Along);
+            const float Y=H*(SideIndex<2 ? Along : (SideIndex==2 ? Inset : 1-Inset));
+            const float Radius=Rng.FRandRange(3.f,13.f);
+            for (int j=0;j<8;++j)
+            {
+                const float R=j ? Radius*Rng.FRandRange(.09f,.38f) : Radius;
+                const float CX=X+(j ? Rng.FRandRange(-3.f,3.f)*Radius : 0);
+                const float CY=Y+(j ? Rng.FRandRange(-2.f,2.f)*Radius : 0);
+                const float Stretch=Rng.FRandRange(.7f,1.6f);
+                for (int y=FMath::Max(0,int(CY-2*R-1));y<H && y<=CY+2*R+1;++y)
+                for (int x=FMath::Max(0,int(CX-R-1));x<W && x<=CX+R+1;++x)
+                {
+                    const float D=FMath::Sqrt(FMath::Square(x-CX)+FMath::Square((y-CY)/Stretch));
+                    const float A=1-FMath::SmoothStep(R*.66f,R+.7f,D);
+                    FColor& C=Pixels[y*W+x];
+                    if (A*235>C.A) C=FColor(uint8(110+65*A),3,10,uint8(235*A));
+                }
+            }
+        }
+        auto* Mask=UTexture2D::CreateTransient(W,H,PF_B8G8R8A8,NAME_None,
+            TConstArrayView64<uint8>(reinterpret_cast<const uint8*>(Pixels.GetData()),Pixels.Num()*sizeof(FColor)));
+        if (Mask) Mask->UpdateResource();
+        return Mask;
+    }
     FString Number(int Value) { return FString::FromInt(Value); }
 }
 
@@ -49,6 +103,7 @@ void ARelayHUD::BeginPlay()
     Super::BeginPlay();
     if (!FApp::CanEverRender()) return;
     // Decode once during loading so opening the setup screen mid-match stays responsive.
+    if (FApp::CanEverRender()) DamageMask=MakeDamageMask();
     Logo=FImageUtils::ImportFileAsTexture2D(FPaths::ProjectContentDir()/TEXT("UI/RiftRelay.png"));
     for (int i=0; i<5; ++i)
     {
@@ -110,9 +165,12 @@ void ARelayHUD::MenuPanel(ARelayPC* PC)
 
     const TCHAR* Routes[]={TEXT("Площадки и боковые трамплины"),TEXT("Виадуки над нижними проходами"),
         TEXT("Колоннады и высокие балконы"),TEXT("Узкие мосты над пропастью"),TEXT("Два форта и обходные пандусы")};
-    const TCHAR* Skill[]={TEXT("Рывок по направлению движения"),TEXT("Метка и возврат в течение 5 с"),TEXT("Шаг вбок или обмен с двойником")};
-    const TCHAR* First[]={TEXT("Быстрые рывки на 6 с"),TEXT("Двойной импульс на 5 с"),TEXT("Двойник под управлением ИИ на 16 с")};
-    const TCHAR* Second[]={TEXT("Ударная волна и взлёт"),TEXT("Полная броня и возврат к метке"),TEXT("Копия героя противника на 7 с")};
+    const TCHAR* Skill[]={TEXT("Рывок по направлению движения"),TEXT("Метка и возврат в течение 5 с"),TEXT("Шаг вбок или обмен с двойником"),
+        TEXT("Броня +20, после попадания +40")};
+    const TCHAR* First[]={TEXT("Быстрые рывки на 6 с"),TEXT("Двойной импульс на 5 с"),TEXT("Двойник под управлением ИИ на 16 с"),
+        TEXT("Отразить 30% • скорость −60% • 6 с")};
+    const TCHAR* Second[]={TEXT("Ударная волна и взлёт"),TEXT("Полная броня и возврат к метке"),TEXT("Копия героя противника на 7 с"),
+        TEXT("Урон по вам +30% • скорость +60% • 6 с")};
     const float L=R-416, T=Y+388;
     Box(L,T,416,356,Fade(Carbon,.94f));
     Box(L,T,416,3,Ice);
@@ -167,16 +225,66 @@ void ARelayHUD::Scoreboard(ARelayState* S, ARunner* P)
         Label(PlayerOwner->HasAuthority()?TEXT("ENTER    НОВЫЙ МАТЧ"):TEXT("ОЖИДАНИЕ ХОСТА"),WUI/2,Y+99+N*35,18,Mint,.5f);
 }
 
+void ARelayHUD::PickupHint(ARelayState* S, ARunner* P, FVector2D Reticle)
+{
+    FVector Eye;
+    FRotator View;
+    PlayerOwner->GetPlayerViewPoint(Eye,View);
+    const FCollisionQueryParams Sight(SCENE_QUERY_STAT(RelayPickupLabel),false,P);
+    double BestScore=1.;
+    int Focus=INDEX_NONE;
+    FVector2D At=FVector2D::ZeroVector;
+    for (int i=0; i<S->Tokens.Num(); ++i)
+    {
+        const auto* Token=S->Tokens[i].Get();
+        if (!Token || !Token->IsVisible() || Items()[i].Kind==Core) continue;
+        const FVector Point=Token->GetComponentLocation();
+        const double Distance=FVector::Dist(Eye,Point);
+        if (Distance>2200. || Distance<1.) continue;
+        FVector2D Screen;
+        if (!PlayerOwner->ProjectWorldLocationToScreen(Point,Screen,true)) continue;
+        Screen/=ScaleUI;
+        // A distant token should not steal focus from a larger one in front.
+        const double Radius=FMath::Clamp(30000./Distance,32.,120.);
+        const double Score=(Screen-Reticle).SizeSquared()/(Radius*Radius);
+        if (Score>=BestScore || GetWorld()->LineTraceTestByChannel(Eye,Point,ECC_Visibility,Sight)) continue;
+        Focus=i;
+        BestScore=Score;
+        At=Screen;
+    }
+    if (Focus==INDEX_NONE) return;
+    FVector2D Top;
+    const FVector Anchor=S->Tokens[Focus]->GetComponentLocation()+FVector(0,0,56);
+    if (!PlayerOwner->ProjectWorldLocationToScreen(Anchor,Top,true)) return;
+    const Item Kind=Items()[Focus].Kind;
+    const TCHAR* Names[]={TEXT("ЗДОРОВЬЕ  +35"),TEXT("БРОНЯ  +50"),TEXT("[3]  PRISM"),
+        TEXT("[5]  NOVA"),TEXT(""),TEXT(""),TEXT("[4]  PULSE")};
+    const float Left=At.X-80;
+    const float Above=FMath::Min(Top.Y/ScaleUI-40.,Reticle.Y-72.);
+    Box(Left,Above,160,32,Fade(Night,.92f));
+    Box(Left,Above+30,160,3,Ink(PickupColors[Kind]));
+    Label(Names[Kind],At.X,Above+3,21,White,.5f);
+}
+
 void ARelayHUD::Overlay(ARelayState* S, ARunner* P)
 {
     const float X=WUI*.5f, Y=HUI*.5f, H=HUI, W=WUI;
     const float Now = S->Now(), Time = GetWorld()->GetTimeSeconds();
     const bool Team = Teams(S->Rule), Last = Survival(S->Rule);
     const int Sec = FMath::Max(0,FMath::CeilToInt(S->Until-Now));
-    if (Time-P->HurtAt < .32f)
+    if (S->Phase==Live && DamageMask && !PlayerOwner->IsInputKeyDown(EKeys::Tab))
     {
-        auto C = Fade(Side(1),.6f - 1.8f*(Time-P->HurtAt));
-        Box(0,0,W,9,C); Box(0,H-9,W,9,C); Box(0,0,9,H,C); Box(W-9,0,9,H,C);
+        const float Age=Time-P->HurtAt;
+        const float Severity=FMath::Clamp(P->Received/65.f,0.f,1.f);
+        const float Pulse=1.f-FMath::SmoothStep(.045f,.54f+.32f*Severity,Age);
+        const float Critical=P->HP>0 && P->HP<30 ? (.15f+.05f*FMath::Sin(5*Time)) : 0.f;
+        const float Alpha=FMath::Max(Critical,Pulse*(.48f+.51f*Severity));
+        if (Alpha>.001f)
+        {
+            const bool Flip=(int(P->HurtAt*1000)&1)!=0;
+            DrawTexture(DamageMask,0,0,Canvas->SizeX,Canvas->SizeY,Flip?1:0,0,Flip?-1:1,1,
+                FLinearColor(1,1,1,Alpha),BLEND_Translucent);
+        }
     }
     auto Players = S->Roster(true);
     int Best = 0, Alive = 0;
@@ -236,6 +344,7 @@ void ARelayHUD::Overlay(ARelayState* S, ARunner* P)
                 CY=Projected.Y/ScaleUI;
             }
         }
+        if (!Target) PickupHint(S,P,FVector2D(CX,CY));
         const float Gap=P->Kit==Eagle ? 7+P->EagleSpread(Now)*3.3f : 7+P->Kick*(P->ShotKit==Pulse ? 3 : 8);
         const bool Frag=Time-P->FragsAt<.55f;
         for(int i : {-1,1})
@@ -297,23 +406,27 @@ void ARelayHUD::Overlay(ARelayState* S, ARunner* P)
     bool ReadyUlt = P->Charge >= 100 || P->UltEnd > Now;
     Box(X-137,H-94,132,64,Fade(Night,.94f));
     Box(X+5,H-94,132,64,ReadyUlt?Sun:Fade(Night,.94f));
-    FString Action = P->Hero==0 ? TEXT("РЫВОК") : P->Hero==2 ? TEXT("СДВИГ") : P->AnchorUntil>Now ? TEXT("ВОЗВРАТ") : TEXT("МЕТКА");
+    const int Mode=P->AsherMode(Now);
+    const bool Heated=P->Hero==Asher && P->TemperUntil>Now && P->SkillAt<=Now;
+    FString Action = P->Hero==Asher ? TEXT("ЗАКАЛКА") : P->Hero==0 ? TEXT("РЫВОК") : P->Hero==2 ? TEXT("СДВИГ") : P->AnchorUntil>Now ? TEXT("ВОЗВРАТ") : TEXT("МЕТКА");
     Label(TEXT("E   /   ")+Action,X-71,H-86,15,Muted,.5f);
-    Label(P->SkillAt<=Now ? TEXT("ГОТОВО") : FString::Printf(TEXT("%.1f"),P->SkillAt-Now),X-71,H-65,21,Mint,.5f);
-    Label(TEXT("Q  /  R   УЛЬТА"),X+71,H-86,15,ReadyUlt?Night:Muted,.5f);
+    Label(P->SkillAt<=Now ? (P->Hero==Asher ? (P->Armor>=100 ? TEXT("МАКС.") : Heated ? TEXT("+40 AP") : TEXT("+20 AP")) :
+        TEXT("ГОТОВО")) : FString::Printf(TEXT("%.1f"),P->SkillAt-Now),X-71,H-65,21,Heated?Sun:Mint,.5f);
+    Label(Mode==AsherMirror ? TEXT("ЗЕРКАЛО") : Mode==AsherSurge ? TEXT("РАЗГОН") : TEXT("Q  /  R   УЛЬТА"),X+71,H-86,15,ReadyUlt?Night:Muted,.5f);
     Label(P->UltEnd>Now ? FString::Printf(TEXT("%.1f"),P->UltEnd-Now) : Number(P->Charge)+TEXT("%"),X+71,H-65,21,ReadyUlt?Night:White,.5f);
     Box(X+5,H-34,1.32*P->Charge,4,Sun);
     if (P->Charge>=100 && P->UltEnd<=Now)
     {
         Box(X-175,H-132,350,32,Fade(Night,.89f));
         Label(P->Hero==0 ? TEXT("Q  Рывки       R  Волна") : P->Hero==1 ? TEXT("Q  Двойной импульс       R  Броня") :
-            TEXT("Q  Двойник       R  Копия цели"),X,H-127,18,Mint,.5f);
+            P->Hero==Asher ? TEXT("Q  Зеркало       R  Разгон") : TEXT("Q  Двойник       R  Копия цели"),X,H-127,18,Mint,.5f);
     }
     Box(30,27,178,55,Fade(Night,.83f));
     const double Speed=P->GetVelocity().Size2D();
     const bool Boosted=Speed>BaseSpeed(P->Kit)+20;
     Label(FString::Printf(TEXT("%.1f м/с"),Speed/100.),43,32,20,Boosted?Sun:Mint);
     if (P->bIsCrouched) Label(TEXT("CTRL"),195,33,16,Mint,1);
+    else if (Mode) Label(Mode==AsherMirror ? TEXT("−60%") : TEXT("+60%"),195,33,18,Mode==AsherMirror?Mint:Sun,1);
     else if (Boosted) Label(FString::Printf(TEXT("+%.0f%%"),100*(Speed/BaseSpeed(P->Kit)-1)),195,33,18,Sun,1);
     Label(TEXT("F1   МЕНЮ     TAB   СЧЁТ"),43,58,14,White);
 }
@@ -359,6 +472,43 @@ void ARelayHUD::DrawHUD()
     else if (S->Phase == Lobby || !P) Label(TEXT("ОЖИДАНИЕ ХОСТА   /   G   ГЕРОЙ"),WUI*.5,HUI*.5,26,White,.5f);
     else Overlay(S,P);
 #if !UE_BUILD_SHIPPING
+    static const bool PickupPreview=FParse::Param(FCommandLine::Get(),TEXT("RRPickupPreview"));
+    if (PickupPreview && S->bAuto && PC->GetNetMode()==NM_Standalone && P && S->Phase==Live)
+    {
+        // Review each silhouette in the actual arena, including a long sightline.
+        struct FView { Item Kind; FVector Offset; const TCHAR* Name; };
+        static const FView Views[]={
+            {Rapid,{0,-265,0},TEXT("Pulse")}, {Burst,{-265,0,0},TEXT("Prism")},
+            {Nova,{0,265,0},TEXT("Nova")}, {Med,{-260,0,0},TEXT("Med")},
+            {Shield,{-260,0,0},TEXT("Shield")}, {Burst,{-880,0,0},TEXT("Distance")},
+            {Rapid,{0,-265,0},TEXT("ThirdPerson")}
+        };
+        static int Index=0;
+        static double CaptureAt=0;
+        if (FScreenshotRequest::IsScreenshotRequested()) return;
+        if (Index>=UE_ARRAY_COUNT(Views)) { FPlatformMisc::RequestExit(false); return; }
+        const auto& View=Views[Index];
+        if (!CaptureAt)
+        {
+            const auto* SpotInfo=Items().FindByPredicate([&](const Spot& Point){ return Point.Kind==View.Kind; });
+            if (!SpotInfo) { FPlatformMisc::RequestExitWithStatus(false,1); return; }
+            P->Cells=60;
+            P->Shards=12;
+            P->Orbs=8;
+            PC->ThirdPerson=Index==UE_ARRAY_COUNT(Views)-1;
+            P->Select(View.Kind==Rapid ? Pulse : View.Kind==Burst ? Fan : View.Kind==Nova ? Orb : Eagle);
+            P->SetActorLocation(SpotInfo->Floor+View.Offset+FVector(0,0,94));
+            PC->SetControlRotation((-View.Offset-FVector(0,0,64)).Rotation());
+            CaptureAt=GetWorld()->GetTimeSeconds()+.8;
+        }
+        else if (GetWorld()->GetTimeSeconds()>=CaptureAt)
+        {
+            FScreenshotRequest::RequestScreenshot(FPaths::ProjectSavedDir()/FString::Printf(TEXT("Pickup%s.png"),View.Name),false,false);
+            ++Index;
+            CaptureAt=0;
+        }
+        return;
+    }
     static const bool Preview = FParse::Param(FCommandLine::Get(),TEXT("RRPreview"));
     if (Preview && PC->GetNetMode() == NM_Standalone)
     {
@@ -549,6 +699,67 @@ void ARelayHUD::DrawHUD()
             case 36:
                 FScreenshotRequest::RequestScreenshot(FPaths::ProjectSavedDir()/TEXT("Marks.png"),true,false);
                 NextShot=Time+.2;
+                break;
+            case 37:
+            {
+                PC->ThirdPerson=false;
+                GetWorld()->GetAuthGameMode<ARelayMode>()->BeginMatch(DM,1,15,1,Asher,0);
+                S->SetPhase(Live,60);
+                auto* Bot=S->Roster().Last();
+                Bot->ThinkAt=Bot->MoveAt=1.e6f;
+                Bot->SetActorLocation(P->GetActorLocation()+FVector(1380,0,0));
+                Bot->Goal=Bot->GetActorLocation();
+                PC->SetControlRotation(FRotator::ZeroRotator);
+                P->Charge=100;
+                P->Ability(true);
+                PC->InputKey(FInputKeyEventArgs::CreateSimulated(EKeys::W,IE_Pressed,1.f));
+                NextShot=Time+.5;
+                break;
+            }
+            case 38:
+                UE_LOG(LogTemp,Display,TEXT("RR ASHER mirror speed=%.1f"),P->GetVelocity().Size2D());
+                P->Hit(84,S->Roster().Last());
+                PC->InputKey(FInputKeyEventArgs::CreateSimulated(EKeys::W,IE_Released,0.f));
+                NextShot=Time+.11;
+                break;
+            case 39:
+                FScreenshotRequest::RequestScreenshot(FPaths::ProjectSavedDir()/TEXT("AsherHit.png"),true,false);
+                NextShot=Time+.25;
+                break;
+            case 40:
+                PC->ThirdPerson=true;
+                P->Ability(false);
+                NextShot=Time+.6;
+                break;
+            case 41:
+                FScreenshotRequest::RequestScreenshot(FPaths::ProjectSavedDir()/TEXT("AsherMirror.png"),true,false);
+                NextShot=Time+.18;
+                break;
+            case 42:
+                P->ClearPower();
+                P->Charge=100;
+                P->Alternative();
+                PC->InputKey(FInputKeyEventArgs::CreateSimulated(EKeys::W,IE_Pressed,1.f));
+                NextShot=Time+.4;
+                break;
+            case 43:
+                UE_LOG(LogTemp,Display,TEXT("RR ASHER surge speed=%.1f"),P->GetVelocity().Size2D());
+                FScreenshotRequest::RequestScreenshot(FPaths::ProjectSavedDir()/TEXT("AsherSurge.png"),true,false);
+                PC->InputKey(FInputKeyEventArgs::CreateSimulated(EKeys::W,IE_Released,0.f));
+                NextShot=Time+.2;
+                break;
+            case 44:
+                S->Finish(P,0,false);
+                NextShot=Time+.35;
+                break;
+            case 45:
+                PC->InputKey(FInputKeyEventArgs::CreateSimulated(EKeys::Enter,IE_Pressed,1.f));
+                NextShot=Time+.9;
+                break;
+            case 46:
+                UE_LOG(LogTemp,Display,TEXT("RR ASHER results menu=%d music=%d"),int(PC->Menu()),int(PC->MenuTrack!=nullptr));
+                FScreenshotRequest::RequestScreenshot(FPaths::ProjectSavedDir()/TEXT("AsherMenu.png"),true,false);
+                NextShot=Time+.25;
                 break;
             default:
                 FPlatformMisc::RequestExit(false);

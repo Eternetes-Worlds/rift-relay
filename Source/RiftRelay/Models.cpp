@@ -49,9 +49,15 @@ void ARunner::BuildModel()
         Put(Model,0,{-38,Sign*17.,5},{4,9,4},Gold);
     }
     Grip=Joint(Model,FVector(18,10,20));
-    Put(Grip,0,{24,0,3},{59,17,18},Black);
-    Put(Grip,0,{40,0,6},{34,18,14},Shell);
-    Put(Grip,0,{55,0,6},{7,12,10},Light,Zero,true);
+    WeaponModels.SetNum(SlotCount);
+    auto* Pistol=Joint(Grip,{});
+    WeaponModels[Eagle]=Pistol;
+    Put(Pistol,0,{16,0,0},{11,10,23},Metal,FRotator(-13,0,0));
+    Put(Pistol,0,{25,0,4},{36,11,8},Black);
+    Put(Pistol,0,{26,0,9},{37,12,7},Ink(0x9caec2));
+    Put(Pistol,0,{26,0,12},{36,9,2},Shell);
+    Put(Pistol,0,{40,0,6},{11,13,4},Gold);
+    Put(Pistol,0,{28,0,9},{12,13,1.5},Light,Zero,true);
     BladeGrip=Joint(Model,FVector(32,14,13));
     Put(BladeGrip,0,{5,0,3},{18,6,6},Black);
     Put(BladeGrip,0,{14,0,3},{4,7,18},Gold);
@@ -77,6 +83,22 @@ void ARunner::BuildModel()
         Crest.Add(Put(Model,0,{-12,Sign*23.,74},{11,7,32},Light,FRotator(-35,0,0),true));
         Plates.Add(Put(Model,2,{0,Sign*26.,61},{22,22,10},Gold,FRotator(0,0,90)));
     }
+    // Asher's split obsidian mantle and ember inlays echo the mirrored stances.
+    AsherSuit=Joint(Model,{});
+    const auto Ember=Ink(0xff541b)*2.6f;
+    Put(AsherSuit,0,{-28,0,65},{8,29,37},Black,FRotator(12,0,0));
+    Put(AsherSuit,0,{-33,0,65},{3,13,13},Ember,FRotator(0,0,45),true);
+    Put(AsherSuit,0,{0,0,88},{33,12,9},Metal);
+    for (int Sign : {-1,1})
+    {
+        Put(AsherSuit,0,{-5,Sign*23.,75},{30,10,26},Black,FRotator(-16,0,Sign*17));
+        Put(AsherSuit,0,{-10,Sign*28.,84},{17,7,32},Metal,FRotator(-23,0,Sign*20));
+        Put(AsherSuit,0,{-10,Sign*32.,85},{6,4,27},Ember,FRotator(-23,0,Sign*20),true);
+        Put(AsherSuit,0,{0,Sign*34.,42},{38,20,14},Black,FRotator(0,0,Sign*22));
+        Put(AsherSuit,0,{0,Sign*44.,39},{30,4,5},Ember,FRotator(0,0,Sign*22),true);
+        Put(AsherSuit,0,{-33,Sign*21.,22},{12,15,58},Metal,FRotator(-16,0,Sign*24));
+        Put(AsherSuit,0,{-40,Sign*21.,22},{3,5,47},Ember,FRotator(-16,0,Sign*24),true);
+    }
     // The starter has its own short, one-handed silhouette and a luminous split crest.
     const auto Alloy=Ink(0x9caec2), Trim=Ink(0xff912e);
     Put(Sidearm,1,{-16,4,-12},{34,10,12},Metal,FRotator(32,-12,0));
@@ -101,31 +123,15 @@ void ARunner::BuildModel()
         for (int j=0;j<3;++j) Put(Sidearm,0,{-4.+1.45*j,Sign*3.,2.3},{.62,.42,3.75},Trim,FRotator(-21,0,0));
     }
     SideFlash=Put(Sidearm,1,{22,0,2},{14,8,8},Ink(0xffae41)*5,Zero,true);
-    // Modular first-person emitter. Three silhouettes share the same chassis.
-    Put(Hand,1,{-12,1,-6},{27,10,11},Metal,FRotator(13,10,0));
-    Put(Hand,0,{0,0,-2},{28,9,10},Black);
-    Put(Hand,0,{0,0,1},{24,10,6},Shell);
-    Put(Hand,0,{-9,0,1},{7,11,7},Metal);
-    Put(Hand,0,{-12.7,0,2},{.6,6,1},Light,Zero,true);
-    Put(Hand,0,{-12.8,0,.4},{.6,6,.45},Gold,Zero,true);
-    Put(Hand,0,{-1,0,4},{11,4,.9},Metal);
-    for(int i = 0; i<5; ++i)
-    {
-        Put(Hand,0,{-5.+i*2,0,4.55},{1.,2.8,.33},Light,Zero,true);
-        Put(Hand,0,{-4.+i*2,-6.1,-.9},{.88,.5,1.6},Metal,FRotator(25,0,0));
-    }
-    Put(Hand,2,{14,0,1.5},{8,8,15},Metal,FRotator(90,0,0));
-    Put(Hand,2,{16,0,1.5},{8.5,8.5,2},Light,FRotator(90,0,0),true);
-    for (int Sign : {-1,1})
-    {
-        Put(Hand,0,{1,Sign*5.,0},{17,2,6},Gold,FRotator(7,0,0));
-        Put(Hand,0,{1,Sign*6.,1},{10,.5,1},Black);
-        Put(Hand,0,{5,Sign*3.,4.5},{4,1.5,2},Metal);
-        Vanes.Add(Put(Hand,0,{13,Sign*5.,1},{18,3,7},Gold));
-    }
-    Vanes.Add(Put(Hand,2,{12,0,1},{15,15,7},Metal,FRotator(90,0,0)));
-    Vanes.Add(Put(Hand,2,{11,0,1},{15.5,15.5,3},Ink(0xff5022)*3,FRotator(90,0,0),true));
-    Flash=Put(Hand,1,{25,0,1.5},{17,6,6},Light,Zero,true);
+    // Gloved hands stay with the camera. Weapon geometry is shared with the arena.
+    Put(Hand,1,{-22,4,-11},{24,10,12},Metal,FRotator(23,-16,0));
+    Put(Hand,1,{-12,0,-7},{12,10,10},Black);
+    Put(Hand,1,{-7,-10,-13},{28,11,12},Metal,FRotator(18,24,0));
+    Put(Hand,2,{2,-6,-10},{11,11,4},Gold,FRotator(68,23,0));
+    Put(Hand,1,{8,-3,-8},{14,10,10},Black);
+    for (int j=0;j<4;++j)
+        Put(Hand,1,{4.8+j*2.4,-6,-5},{2.7,4,8},Metal,FRotator(-8,0,8));
+    Flash=Put(Hand,1,{33,0,3},{16,7,7},Light,Zero,true);
     // Wrist, glove, fingers and a faceted blade share a pivot at the palm.
     Forearm=Put(Edge,1,{},{32,11,11},Metal);
     Cuff=Put(Edge,2,{},{11,11,3.8},Gold);
@@ -198,7 +204,37 @@ void ARunner::Animate(float Dt)
     if (Local!=Hand->IsVisible() || Previous!=LastKit)
     {
         Hand->SetVisibility(Local,true);
-        for (int i=0; i<Vanes.Num(); ++i) Vanes[i]->SetVisibility(Local && LastKit==(i<2 ? Fan : Orb));
+        Flash->SetRelativeLocation(LastKit==Fan ? FVector(27,0,4) : LastKit==Orb ? FVector(29,0,2) : FVector(32,0,3));
+    }
+    // Build a kit only on first use. Move its one model between camera and suit.
+    if (Show && LastKit!=Blade && LastKit!=Eagle)
+    {
+        auto& Gun=WeaponModels[LastKit];
+        USceneComponent* Mount=Local ? Hand.Get() : Grip.Get();
+        if (!Gun)
+        {
+            Gun=NewObject<USceneComponent>(this);
+            Gun->RegisterComponent();
+            BuildWeapon(Gun,LastKit);
+        }
+        if (Gun->GetAttachParent()!=Mount)
+        {
+            Gun->AttachToComponent(Mount,FAttachmentTransformRules::SnapToTargetIncludingScale);
+            Gun->SetRelativeLocation(Local ? FVector::ZeroVector : FVector(27,0,5));
+            Gun->SetRelativeScale3D(FVector(Local ? .32 : .50));
+            for (USceneComponent* Child : Gun->GetAttachChildren())
+            {
+                auto* Part=CastChecked<UStaticMeshComponent>(Child);
+                Part->SetOnlyOwnerSee(Local);
+                Part->SetOwnerNoSee(!Local && !BodyShown);
+            }
+        }
+    }
+    for (int i=0;i<WeaponModels.Num();++i)
+    {
+        auto* Gun=WeaponModels[i].Get();
+        const bool Visible=Show && i==LastKit;
+        if (Gun && Visible!=Gun->IsVisible()) Gun->SetVisibility(Visible,true);
     }
     const bool Lit=Local && JustFired;
     if (Lit!=Flash->IsVisible()) Flash->SetVisibility(Lit);
@@ -208,15 +244,18 @@ void ARunner::Animate(float Dt)
     bool Ult = UltEnd > S->Now();
     const float Stagger=FMath::Clamp((SparkUntil-S->Now())/.21f,0.f,1.f);
     const bool Struck=Stagger>.60f;
-    const int Paint = (Teams(S->Rule) ? Side : 1) + Hero*2 + (Ult ? 8 : 0) + (Struck ? 16 : 0);
+    const int Mode=AsherMode(S->Now());
+    const int Paint = (Mode<<6) + (Teams(S->Rule) ? Side : 1) + Hero*2 + (Ult ? 8 : 0) + (Struck ? 16 : 0);
     if (Show)
     {
+        if (AsherSuit->IsVisible()!=(Hero==Asher)) AsherSuit->SetVisibility(Hero==Asher,true);
         for (int i=0; i<Crest.Num(); ++i)
             if (Crest[i]->IsVisible() != (Hero == i%3)) Crest[i]->SetVisibility(Hero == i%3);
     }
     if (LastPaint != Paint)
     {
-        const auto Color = Struck ? FLinearColor::White*6 : Replica ? Ink(0xb467ff)*3 : Ult ? Ink(0xffda19)*2 : (Teams(S->Rule) || !IsPlayerControlled() || !IsLocallyControlled() ? Relay::Side(Paint%2) : Ink(0x169f9b));
+        const auto Color = Struck ? FLinearColor::White*6 : Replica ? Ink(0xb467ff)*3 :
+            Mode==AsherMirror ? Ink(0x54ecff)*2 : Mode==AsherSurge ? Ink(0xff6116)*2 : Ult ? Ink(0xffda19)*2 : (Teams(S->Rule) || !IsPlayerControlled() || !IsLocallyControlled() ? Relay::Side(Paint%2) : Ink(0x169f9b));
         for (auto C : Plates) Tint(C,Color,true);
         Plates[1]->SetRelativeScale3D(Hero == 0 ? FVector(.17,.41,.58) : FVector(.32,.54,.35));
         LastPaint = Paint;
@@ -231,7 +270,6 @@ void ARunner::Animate(float Dt)
         FRotator(14*Flinch+88*Fall,Lean*Fall*21,Lean*(10*Flinch+22*Fall)),
         FVector(-8*Flinch-52*Fall,Lean*18*Fall,PoseOffset()-5*Flinch-(86.+2.*PoseOffset())*Fall*Fall+24*Fall*Scale),FVector(Scale)));
     if (BladeGrip->IsVisible()!=(LastKit==Blade)) BladeGrip->SetVisibility(LastKit==Blade,true);
-    if (Grip->IsVisible()!=(LastKit!=Blade)) Grip->SetVisibility(LastKit!=Blade,true);
     // Wind up, cut across the view, then roll the wrist back into guard.
     const float Age=ShotKit==Blade ? float(GetWorld()->TimeSeconds-ShotAt) : 1.f;
     const float Wind=FMath::SmoothStep(0.f,.055f,Age)*(1-FMath::SmoothStep(.055f,.14f,Age));
@@ -243,8 +281,6 @@ void ARunner::Animate(float Dt)
         BladeGrip->SetRelativeLocation(FVector(32+14*Reach,14-24*Cut,13+17*Wind-7*Cut));
     }
     Grip->SetRelativeRotation(FRotator(-56*Dip-25*Fall+11*Kick,8*Dip,14*Dip));
-    Grip->SetRelativeScale3D(
-        LastKit==Eagle ? FVector(.68,.57,.72) : LastKit==Orb ? FVector(1.05,1.48,1.48) : LastKit==Fan ? FVector(.91,1.6,1) : FVector::OneVector);
     float Run = FMath::Min(1.f,float(GetVelocity().Size2D()/RunSpeed));
     Step += Dt*Run*17;
     float Swing = FMath::Sin(Step)*Run;
@@ -285,7 +321,7 @@ void ARunner::Animate(float Dt)
     if (Local)
     {
         const float Recoil=Kick*Kick*(ShotKit==0 ? .64f : 1.3f);
-        Hand->SetRelativeLocation(FVector(37-Recoil*6-7*Dip,16+.55*Swing+5*Dip,-14+.65*FMath::Abs(Swing)-29*Dip));
-        Hand->SetRelativeRotation(FRotator(2+Recoil*10-39*Dip,-5+12*Dip,2*Swing+24*Dip));
+        Hand->SetRelativeLocation(FVector(38-Recoil*4-5*Dip,16+.55*Swing+5*Dip,(LastKit==Orb ? -20. : -17.)+.65*FMath::Abs(Swing)-31*Dip));
+        Hand->SetRelativeRotation(FRotator(3+Recoil*8-39*Dip,-10+12*Dip,-4+2*Swing+24*Dip));
     }
 }

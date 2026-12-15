@@ -12,8 +12,10 @@
 class ARunner;
 class UDecalComponent;
 class UMaterialInterface;
+class UAudioComponent;
 class UCameraComponent;
 class UInstancedStaticMeshComponent;
+class UStaticMesh;
 class UStaticMeshComponent;
 
 namespace Relay
@@ -21,11 +23,16 @@ namespace Relay
     enum Rule { DM, TDM, LMS, LTS };
     enum Phase { Lobby, Ready, Live, Break, Results };
     enum Item { Med, Shield, Burst, Nova, Pad, Core, Rapid };
+    constexpr uint32 PickupColors[]={0x5effa6,0x32ccff,0xffcb3f,0xff522b,0x61fffd,0xe079ff,0x68afff};
     enum Kit { Pulse, Fan, Orb, Blade, Eagle };
     constexpr int Slots[] = {Blade, Eagle, Fan, Pulse, Orb};
     constexpr int SlotCount = UE_ARRAY_COUNT(Slots);
     constexpr double EagleNear = 800., EagleFar = 3200.;
     constexpr float BloomRecovery = 12.f, MaxBloom = 8.f;
+    constexpr int PrismCoreCount=5, PrismCount=PrismCoreCount+8;
+    using FShotRays = TArray<FVector,TInlineAllocator<PrismCount>>;
+    int PrismDamage(int Index, bool Head);
+    FShotRays ShotRays(int Tool, FRandomStream& Random);
     int EagleDamage(double Distance, bool Head);
     // Input history is advanced once per movement update, not per physics substep.
     struct FStrafe
@@ -46,7 +53,15 @@ namespace Relay
         const TCHAR* Names[] = { TEXT("Deathmatch"), TEXT("Team Deathmatch"), TEXT("Last Man Standing"), TEXT("Last Team Standing") };
         return Names[FMath::Clamp(Id, 0, 3)];
     }
-    inline const TCHAR* Hero(int Id) { return Id == 0 ? TEXT("KITE") : Id == 1 ? TEXT("ECHO") : TEXT("TWIN"); }
+    constexpr int Asher=3, HeroCount=4;
+    // PowerMode 2 is reserved for Twin's borrowed kit.
+    constexpr int AsherMirror=1, AsherSurge=3;
+    constexpr float AsherDuration=6.f;
+    inline const TCHAR* Hero(int Id)
+    {
+        const TCHAR* Names[HeroCount]={TEXT("KITE"),TEXT("ECHO"),TEXT("TWIN"),TEXT("ASHER")};
+        return Names[FMath::Clamp(Id,0,HeroCount-1)];
+    }
     inline const TCHAR* KitName(int Id) { return Id == Pulse ? TEXT("PULSE") : Id == Fan ? TEXT("PRISM") : Id == Orb ? TEXT("NOVA") : Id == Eagle ? TEXT("DESERT EAGLE") : TEXT("EDGE"); }
     inline FLinearColor Ink(uint32 RGB) { return FLinearColor::FromSRGBColor(FColor(RGB >> 16, RGB >> 8, RGB, 255)); }
     inline FLinearColor Side(int Id) { return Ink(Id == 0 ? 0x41ebff : 0xff694b); }
@@ -71,6 +86,9 @@ namespace Relay
         int Kind;
         float Age;
     };
+    UStaticMesh* MeshOf(int Kind);
+    void BuildWeapon(USceneComponent* Root, int Weapon);
+    void BuildPickup(USceneComponent* Root, Item Kind);
     void BuildCourt(UWorld* World);
     void WarmAudio();
     void Tint(UStaticMeshComponent* Part, FLinearColor Color, bool Glow = false);
@@ -161,6 +179,7 @@ public:
     virtual bool ShouldFlushKeysWhenViewportFocusChanges() const override { return true; }
     void MouseMode();
     bool Menu() const;
+    UPROPERTY(Transient) TObjectPtr<UAudioComponent> MenuTrack;
     bool ThirdPerson = false, MenuRequested = false, ConfirmExit = false;
     int Arena = 0, Hover = -1, LastStrafe = 0;
     float MouseX = -1, MouseY = -1, LastX = -1, LastY = -1;
@@ -191,6 +210,7 @@ private:
     double TurnRate = 0;
     bool LandedThisMove = false;
     bool TouchedLip = false;
+    double PaceScale = 1.;
 };
 
 UCLASS()
@@ -242,8 +262,9 @@ public:
     void OtherPower();
     UFUNCTION(Client, Reliable) void ResetControls();
     UPROPERTY(Transient) TArray<TObjectPtr<UStaticMeshComponent>> Plates;
-    UPROPERTY(Transient) TArray<TObjectPtr<UStaticMeshComponent>> Vanes;
+    UPROPERTY(Transient) TArray<TObjectPtr<USceneComponent>> WeaponModels;
     UPROPERTY(Transient) TArray<TObjectPtr<UStaticMeshComponent>> Crest;
+    UPROPERTY(Transient) TObjectPtr<USceneComponent> AsherSuit;
     UPROPERTY(Transient) TArray<TObjectPtr<USceneComponent>> Legs;
     UPROPERTY(Transient) TArray<TObjectPtr<USceneComponent>> Knees;
     UPROPERTY(Transient) TArray<TObjectPtr<USceneComponent>> Boots;
@@ -266,6 +287,18 @@ public:
     UPROPERTY(Replicated) int32 Charge = 0;
     UPROPERTY(Replicated) float SkillAt = 0;
     UPROPERTY(Replicated) float UltEnd = 0;
+    UPROPERTY(Replicated) float TemperUntil = 0;
+    int AsherMode(float Clock) const
+    {
+        if (Hero!=Relay::Asher || UltEnd<=Clock) return 0;
+        // Twin borrows the defensive stance, never the penalty of the second ultimate.
+        return PowerMode==2 ? Relay::AsherMirror : PowerMode;
+    }
+    double Pace(float Clock) const
+    {
+        const int Mode=AsherMode(Clock);
+        return Mode==Relay::AsherMirror ? .4 : Mode==Relay::AsherSurge ? 1.6 : 1.;
+    }
     UPROPERTY(Replicated) float ReturnAt = 0;
     UPROPERTY(Replicated) float ProtectedUntil = 0;
     UPROPERTY(Replicated) bool Bot = false;
@@ -283,9 +316,10 @@ public:
     bool Active() const;
     bool Foe(const ARunner* Other) const;
     bool HeadOnLine(FVector Start, FVector End, double Radius = 0) const;
-    void Hit(int Power, ARunner* Source, bool Head=false, bool Pierce=false);
+    void Hit(int Power, ARunner* Source, bool Head=false, bool Pierce=false, bool Reflected=false);
     void Pop(FVector Center, ARunner* DirectHead=nullptr, bool JumpShot=false);
     UFUNCTION(NetMulticast, Unreliable) void SurfaceHit(FVector_NetQuantize10 Point, FVector_NetQuantizeNormal Normal, bool Blast);
+    FRandomStream ShotRandom;
     void Shoot();
     void Think(float Dt);
     void Pickup();
@@ -345,9 +379,11 @@ private:
     void Label(FString Text, float X, float Y, float H, FLinearColor Color, float Align = 0);
     void MenuPanel(ARelayPC* PC);
     void Scoreboard(ARelayState* S, ARunner* P);
+    void PickupHint(ARelayState* S, ARunner* P, FVector2D Reticle);
     void Overlay(ARelayState* S, ARunner* P);
     UPROPERTY(Transient) TObjectPtr<UFont> Face;
     UPROPERTY(Transient) TObjectPtr<UTexture2D> Logo;
+    UPROPERTY(Transient) TObjectPtr<UTexture2D> DamageMask;
     UPROPERTY(Transient) TArray<TObjectPtr<UTexture2D>> ArenaPhotos;
     float ScaleUI = 1, WUI = 0, HUI = 0;
 };

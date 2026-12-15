@@ -36,18 +36,18 @@ const TArray<Spot>& Relay::Items()
     return Spots;
 }
 
+UStaticMesh* Relay::MeshOf(int Kind)
+{
+    const TCHAR* Paths[] = { TEXT("/Engine/BasicShapes/Cube.Cube"), TEXT("/Engine/BasicShapes/Sphere.Sphere"),
+        TEXT("/Engine/BasicShapes/Cylinder.Cylinder"), TEXT("/Engine/BasicShapes/Cone.Cone"),
+        TEXT("/Engine/EngineSky/SM_SkySphere.SM_SkySphere") };
+    static TWeakObjectPtr<UStaticMesh> Cache[5];
+    if (!Cache[Kind].IsValid()) Cache[Kind]=LoadObject<UStaticMesh>(nullptr,Paths[Kind]);
+    return Cache[Kind].Get();
+}
+
 namespace
 {
-    UStaticMesh* MeshOf(int Kind)
-    {
-        const TCHAR* Paths[] = { TEXT("/Engine/BasicShapes/Cube.Cube"), TEXT("/Engine/BasicShapes/Sphere.Sphere"),
-            TEXT("/Engine/BasicShapes/Cylinder.Cylinder"), TEXT("/Engine/BasicShapes/Cone.Cone"),
-            TEXT("/Engine/EngineSky/SM_SkySphere.SM_SkySphere") };
-        static TWeakObjectPtr<UStaticMesh> Cache[5];
-        if (!Cache[Kind].IsValid()) Cache[Kind]=LoadObject<UStaticMesh>(nullptr,Paths[Kind]);
-        return Cache[Kind].Get();
-    }
-
     struct FCourt
     {
         AActor* Root;
@@ -390,10 +390,9 @@ void Relay::BuildCourt(UWorld* World)
     }
     for (auto Spot : Items())
     {
-        const uint32 Colors[] = {0x5effa6,0x32ccff,0xffcb3f,0xff522b,0x61fffd,0xe079ff,0x68afff};
         const double D = Spot.Kind == Pad ? 234 : 136;
         Court.Add(Spot.Floor+FVector(0,0,5),{D,D,10},Dark,false,Zero,2);
-        Court.Add(Spot.Floor+FVector(0,0,11),{D*.85,D*.85,4},Colors[Spot.Kind],false,Zero,2,true);
+        Court.Add(Spot.Floor+FVector(0,0,11),{D*.85,D*.85,4},PickupColors[Spot.Kind],false,Zero,2,true);
         Court.Add(Spot.Floor+FVector(0,0,14),{D*.67,D*.67,3},Teal,false,Zero,2);
         if (Spot.Kind == Pad)
             for(int i=-1;i<=1;++i)
@@ -459,39 +458,12 @@ void ARelayState::BeginPlay()
         Token->RegisterComponent();
         Tokens.Add(Token);
         const auto White = Ink(0xfff9d9)*2;
-        const auto Zero = FRotator::ZeroRotator;
         if (Spot.Kind==Core)
         {
             Shape(this,Token,0,{},FVector(64),Ink(0xd141ff)*3,FRotator(45,0,45),true);
             for (int i : {-1,1})
                 Shape(this,Token,0,{0,i*49.,0},{14,14,104},White,FRotator(0,0,i*25),true);
         }
-        else if (Spot.Kind==Rapid)
-        {
-            // Three luminous cells in a dark yoke, unique to slot four.
-            Shape(this,Token,0,{},FVector(22,82,39),Ink(0x101d39));
-            for (int i=-1;i<=1;++i)
-            {
-                Shape(this,Token,2,{0,i*25.,0},{18,18,75},Ink(0x469fff)*3,Zero,true);
-                Shape(this,Token,2,{0,i*25.,30},{20,20,7},White,Zero,true);
-            }
-        }
-        else if (Spot.Kind == Med)
-        {
-            for (int i=0;i<2;++i)
-                Shape(this,Token,0,{},i?FVector(26,75,25):FVector(26,25,75),Ink(0x36ff99)*2,Zero,true);
-        }
-        else if (Spot.Kind == Shield)
-        {
-            Shape(this,Token,0,{},FVector(20,66,66),Ink(0x179aff),FRotator(0,0,45),true);
-            Shape(this,Token,0,{},FVector(28,38,38),White,FRotator(0,0,45),true);
-        }
-        else
-        {
-            bool Big = Spot.Kind == Nova;
-            Shape(this,Token,Big?1:0,{},FVector(56),Big?Ink(0xff4618)*2:Ink(0xffc539)*2,FRotator(45,0,45),true);
-            for(int i : {-1,1})
-                Shape(this,Token,0,FVector(0,i*40,0),FVector(14,11,62),White,FRotator(0,0,i*22),true);
-        }
+        else BuildPickup(Token,Spot.Kind);
     }
 }

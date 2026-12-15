@@ -77,6 +77,39 @@ void ARelayState::TestTick()
             Expect(FindMatch(Queue).IsSet(),TEXT("range expands"));
             Expect(A->GetController() && B->GetController(),TEXT("possession"));
             Expect(BackAt.Num() == Items().Num(),TEXT("pickups"));
+            FRandomStream Sample(2026);
+            bool PulseOK=true, PrismOK=true;
+            FVector PreviousPulse{}, PreviousCenter{}, PreviousOuter{};
+            for (int i=0; i<128; ++i)
+            {
+                const auto Single=ShotRays(Pulse,Sample);
+                const auto Volley=ShotRays(Fan,Sample);
+                if (Single.Num()!=1 || Volley.Num()!=PrismCount) { PulseOK=PrismOK=false; break; }
+                const FVector V=Single[0];
+                PulseOK &= V.IsNormalized() && V.X>0 && !V.Equals(PreviousPulse,1.e-7) &&
+                    FMath::Square(V.Y/.02008)+FMath::Square(V.Z/.01257)<=1.;
+                PrismOK &= !Volley[0].Equals(PreviousCenter,1.e-7) && !Volley[PrismCoreCount].Equals(PreviousOuter,1.e-7);
+                for (int j=0; j<Volley.Num(); ++j)
+                {
+                    const double Angle=FMath::RadiansToDegrees(FMath::Acos(Volley[j].X));
+                    PrismOK &= Volley[j].IsNormalized() && (j<PrismCoreCount ?
+                        Angle>=.349 && Angle<=.941 : Angle>=3.899 && Angle<=5.201);
+                }
+                PreviousPulse=V;
+                PreviousCenter=Volley[0];
+                PreviousOuter=Volley[PrismCoreCount];
+            }
+            Expect(PulseOK,TEXT("Pulse varies within its narrow ellipse"));
+            Expect(PrismOK,TEXT("Prism varies five inner and eight outer rays"));
+            int BodyTotal=0, HeadTotal=0;
+            for (int i=0; i<PrismCount; ++i)
+            {
+                BodyTotal+=PrismDamage(i,false);
+                HeadTotal+=PrismDamage(i,true);
+                if (i==PrismCoreCount-1)
+                    Expect(BodyTotal==13 && HeadTotal==20,TEXT("Prism center retains 13/20"));
+            }
+            Expect(BodyTotal==117 && HeadTotal==180,TEXT("Prism full volley retains 117/180"));
             TestTime = Now() + 3.5f;
             break;
         }
@@ -218,6 +251,65 @@ void ARelayState::TestTick()
             Expect(A->Hero==2 && A->Kit==Blade,TEXT("Twin restore"));
             A->Shoot();
             Expect(B->HP==35 && A->Dealt==65,TEXT("Edge and hit feedback"));
+            // Exercise both stances on real pilots before the next map reset.
+            SetPhase(Ready,3);
+            PC->Row=2;
+            PC->Hero=0;
+            PC->Change(-1);
+            A->ChooseHero(PC->Hero);
+            Expect(A->Hero==Asher && A->NextHero==Asher,TEXT("Asher selected from menu"));
+            PC->Change(1);
+            Expect(PC->Hero==0,TEXT("Asher menu wraps to Kite"));
+            SetPhase(Live,60);
+            A->HP=B->HP=100;
+            A->Armor=B->Armor=0;
+            A->Charge=100;
+            A->Ability(true);
+            Expect(A->Pace(Now())==.4 && A->Charge==0 && A->UltEnd>Now()+5.9f,TEXT("Asher Q pace and duration"));
+            A->Hit(50,B);
+            Expect(A->HP==65 && B->HP==85 && A->TemperUntil>Now(),TEXT("Asher Q split 35/15"));
+            A->Ability(false);
+            A->Ability(false);
+            Expect(A->Armor==40 && A->SkillAt>Now()+7.9f,TEXT("Asher E enhanced and cooldown"));
+            B->Hero=Asher;
+            B->Charge=100;
+            B->Ability(true);
+            A->Hit(20,B,true,true);
+            Expect(A->HP==51 && B->HP==79 && A->Armor==40,TEXT("Asher reflection cannot bounce, pierce preserved"));
+            A->ProtectedUntil=Now()+1;
+            A->Hit(100,B);
+            Expect(A->HP==51 && B->HP==79,TEXT("Asher protection precedes reflection"));
+            A->ProtectedUntil=0;
+            A->ClearPower();
+            B->ClearPower();
+            A->Charge=100;
+            A->Alternative();
+            Expect(A->Pace(Now())==1.6 && A->Charge==0 && A->Pace(Now()+6.1f)==1.,TEXT("Asher R pace and expiry"));
+            A->Armor=0;
+            A->Hit(20,B);
+            Expect(A->HP==25 && B->HP==79,TEXT("Asher R incoming damage +30 percent"));
+            B->Hit(10,A);
+            Expect(B->HP==69,TEXT("Asher R outgoing damage unchanged"));
+            A->Hit(10,A);
+            Expect(A->HP==12,TEXT("Asher R self damage"));
+            A->ClearPower();
+            A->TemperUntil=A->SkillAt=0;
+            A->Ability(false);
+            Expect(A->Armor==20,TEXT("Asher E standard armor"));
+            A->Armor=96;
+            A->SkillAt=0;
+            A->Ability(false);
+            Expect(A->Armor==100,TEXT("Asher E cap"));
+            A->SkillAt=0;
+            A->Ability(false);
+            Expect(A->SkillAt==0,TEXT("Asher E full armor refund"));
+            A->Charge=100;
+            A->Ability(true);
+            A->Armor=0;
+            A->Hit(10,A);
+            Expect(A->HP==5,TEXT("Asher Q reduces self damage only once"));
+            A->Hit(30,B);
+            Expect(!A->HP && B->HP==60 && A->PowerMode==0 && !A->TemperUntil,TEXT("Asher final reflection and death cleanup"));
             break;
         }
         case 7:
@@ -340,11 +432,12 @@ void ARelayState::TestTick()
             Expect(B->HP==64 && A->HeadMark,TEXT("Pulse head 36"));
             FireAtTarget(Pulse,600,0);
             Expect(B->HP==82 && !A->HeadMark,TEXT("Pulse body 18"));
+            A->ShotRandom.Initialize(17); // Reproducible mixed hit for this damage check.
             FireAtTarget(Fan,1500,61);
-            // At 15 m the lower ray also clips the body. Only the center ray gets the bonus.
+            // At 15 m the lower ray also clips the body. Only the inner cluster gets the bonus.
             Expect(B->HP==67 && A->Dealt==33 && A->HeadMark,TEXT("Prism mixed volley 20 head + 13 body"));
             FireAtTarget(Fan,1500,0);
-            Expect(B->HP==87 && !A->HeadMark,TEXT("Prism central body ray 13"));
+            Expect(B->HP==87 && !A->HeadMark,TEXT("Prism central body cluster 13"));
             FireAtTarget(Blade,150,61,100);
             Expect(A->HeadMark && A->Dealt==105,TEXT("Edge head 105"));
             FireAtTarget(Eagle,600,61,100);

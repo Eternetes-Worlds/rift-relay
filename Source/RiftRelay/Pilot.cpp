@@ -1,5 +1,8 @@
 #include "Relay.h"
 #include "AIController.h"
+#include "Components/AudioComponent.h"
+#include "Kismet/GameplayStatics.h"
+#include "Sound/SoundWave.h"
 #include "Components/CapsuleComponent.h"
 #include "Components/InputComponent.h"
 #include "Camera/CameraComponent.h"
@@ -74,7 +77,7 @@ void ARelayPC::Change(int Dir)
             Minutes = Survival(Rule) ? 2 : 5;
             break;
         case 1: Arena = (Arena+5+Dir)%5; break;
-        case 2: Hero = (Hero + 3 + Dir) % 3; break;
+        case 2: Hero = (Hero + HeroCount + Dir) % HeroCount; break;
         case 3: Bots = (Bots + 10 + Dir) % 10; break;
         case 4: Target = FMath::Clamp(Target + Dir, 1, 50); break;
         case 5: Minutes = FMath::Clamp(Minutes + Dir, 1, 15); break;
@@ -145,6 +148,26 @@ void ARelayPC::PlayerTick(float Delta)
     auto* S = GetWorld()->GetGameState<ARelayState>();
     auto* P = Cast<ARunner>(GetPawn());
     if (!S || !P) return;
+    // Setup after the scoreboard is still in Results. F1 during live play stays silent.
+    const bool Music=Menu() && (S->Phase==Lobby || S->Phase==Results);
+    if (Music && !MenuTrack && GetWorld()->AllowAudioPlayback())
+    {
+        if (auto* Track=LoadObject<USoundWave>(nullptr,TEXT("/Game/Effects/Afterglow.Afterglow")))
+        {
+            MenuTrack=UGameplayStatics::CreateSound2D(this,Track,.32f);
+            if (MenuTrack)
+            {
+                MenuTrack->FadeIn(.65f);
+                UE_LOG(LogTemp,Display,TEXT("RR MUSIC start phase=%d loop=%d"),S->Phase,int(Track->bLooping));
+            }
+        }
+    }
+    else if (MenuTrack && !Music)
+    {
+        MenuTrack->Stop();
+        MenuTrack=nullptr;
+        UE_LOG(LogTemp,Display,TEXT("RR MUSIC stop phase=%d"),S->Phase);
+    }
     auto Press = [&](FKey K){ return WasInputKeyJustPressed(K); };
     if (MenuRequested || (HasAuthority() && S->Phase==Results && !bSetup && Press(EKeys::Enter)))
     {
@@ -162,7 +185,7 @@ void ARelayPC::PlayerTick(float Delta)
     if (Menu()!=bShowMouseCursor) MouseMode();
     if (Menu()) { MenuInput(); return; }
     if (Press(EKeys::H)) ThirdPerson=!ThirdPerson;
-    if (Press(EKeys::G)) P->ChooseHero((P->NextHero+1)%3);
+    if (Press(EKeys::G)) P->ChooseHero((P->NextHero+1)%HeroCount);
     if (Press(EKeys::LeftBracket)) Sens = FMath::Max(.2f,Sens-.1f);
     if (Press(EKeys::RightBracket)) Sens = FMath::Min(4.f,Sens+.1f);
     if (!P->Active()) return;
@@ -241,6 +264,17 @@ void URelayMovement::UpdateCharacterStateBeforeMovement(float Dt)
 {
     Super::UpdateCharacterStateBeforeMovement(Dt);
     LandedThisMove=false;
+    const auto* Runner=Cast<ARunner>(CharacterOwner);
+    const auto* State=GetWorld()->GetGameState<ARelayState>();
+    const double NewScale=Runner && State ? Runner->Pace(State->Now()) : 1.;
+    // Slow horizontal momentum once on entering Mirror or leaving Surge.
+    // Never amplify a launch when a slowdown wears off.
+    if (NewScale<PaceScale)
+    {
+        Velocity.X*=NewScale/PaceScale;
+        Velocity.Y*=NewScale/PaceScale;
+    }
+    PaceScale=NewScale;
     // Use the rotation at the previous movement update, not mouse pixels per render frame.
     // The autonomous client and server both receive the view rotation with the move.
     TurnRate = Dt > SMALL_NUMBER && CharacterOwner ?
@@ -436,12 +470,13 @@ void URelayMovement::CalcVelocity(float Dt, float Friction, bool bFluid, float B
     const auto* Pilot=Cast<ARunner>(CharacterOwner);
     const bool Duck=IsCrouching() && IsMovingOnGround();
     const double Run=Duck ? MaxWalkSpeedCrouched : BaseSpeed(Pilot ? Pilot->Kit : Eagle);
-    FVector Flat(Velocity.X,Velocity.Y,0);
+    // Run the same steering model in normal-speed units, including crouch and air control.
+    FVector Flat(Velocity.X/PaceScale,Velocity.Y/PaceScale,0);
     if (Duck) Flat=Flat.GetClampedToMaxSize(Run);
     Flat=MoveFlat(Flat,Acceleration.GetSafeNormal2D(),CharacterOwner->GetActorRotation().Yaw,
         Duck ? 0. : TurnRate,Dt,Run,IsMovingOnGround(),BrakeFraction);
-    Velocity.X=Flat.X;
-    Velocity.Y=Flat.Y;
+    Velocity.X=Flat.X*PaceScale;
+    Velocity.Y=Flat.Y*PaceScale;
 }
 
 ARunner::ARunner(const FObjectInitializer& Init) :
@@ -492,6 +527,7 @@ void ARunner::OnEndCrouch(float Adjust, float Scaled)
 void ARunner::BeginPlay()
 {
     Super::BeginPlay();
+    if (HasAuthority()) ShotRandom.GenerateNewSeed();
     if (GetNetMode() != NM_DedicatedServer) BuildModel();
 }
 
@@ -520,6 +556,7 @@ void ARunner::GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& OutLifetimeP
     DOREPLIFETIME(ARunner, Charge);
     DOREPLIFETIME(ARunner, SkillAt);
     DOREPLIFETIME(ARunner, UltEnd);
+    DOREPLIFETIME_CONDITION(ARunner, TemperUntil, COND_OwnerOnly);
     DOREPLIFETIME(ARunner, ReturnAt);
     DOREPLIFETIME(ARunner, ProtectedUntil);
     DOREPLIFETIME(ARunner, Anchor);
@@ -560,6 +597,17 @@ void ARunner::CalcCamera(float Dt, FMinimalViewInfo& Out)
             Out.Location = GetWorld()->SweepSingleByChannel(HitResult,Begin,End,FQuat::Identity,ECC_Camera,
                 FCollisionShape::MakeSphere(14),Params) ? HitResult.Location : End;
             Out.Rotation = (Begin + Out.Rotation.Vector()*2100 - Out.Location).Rotation();
+#if !UE_BUILD_SHIPPING
+            // The final pickup review frame puts the carried and floating models side by side.
+            static const bool Review=FParse::Param(FCommandLine::Get(),TEXT("RRPickupPreview"));
+            if (Review && S->bAuto && GetNetMode()==NM_Standalone)
+            {
+                const FVector Center=GetActorLocation()+GetActorForwardVector()*145.+FVector(0,0,6);
+                Out.Location=Center+GetActorRightVector()*316.+FVector(0,0,43);
+                Out.Rotation=(Center-Out.Location).Rotation();
+                Out.FOV=86;
+            }
+#endif
             SetPerspective(FVector::DistSquared(Begin,Out.Location)>95*95);
         }
         else SetPerspective(false);
@@ -633,6 +681,8 @@ void ARunner::OtherPower() { if (Active()) Alternative(); }
 void ARunner::ResetControls_Implementation()
 {
     MessageUntil=-1;
+    HurtAt=-10;
+    Received=0;
     HintKit=INDEX_NONE;
     JumpBufferedUntil=-1;
     Release();
@@ -665,7 +715,7 @@ void ARunner::Select_Implementation(int32 Choice)
 
 void ARunner::ChooseHero_Implementation(int32 Choice)
 {
-    if (Choice < 0 || Choice > 2) return;
+    if (Choice < 0 || Choice >= HeroCount) return;
     NextHero = Choice;
     auto* S = GetWorld()->GetGameState<ARelayState>();
     if (S && (S->Phase == Lobby || S->Phase == Ready)) Hero = Choice;
@@ -685,6 +735,7 @@ void ARunner::ClearPower()
     }
     UltEnd=0;
     PowerMode=0;
+    if (Hero!=Asher) TemperUntil=0;
 }
 
 void ARunner::RemoveCopy()
@@ -701,7 +752,13 @@ void ARunner::Alternative_Implementation()
     if (!Active() || Replica || Charge<100 || PowerMode) return;
     const float Clock=S->Now();
     const auto Here=GetActorLocation();
-    if (Hero==2)
+    if (Hero==Asher)
+    {
+        PowerMode=AsherSurge;
+        UltEnd=Clock+AsherDuration;
+        ForceNetUpdate();
+    }
+    else if (Hero==2)
     {
         const auto Eye=Here+FVector(0,0,ViewOffset());
         const auto Aim=GetControlRotation().Vector();
@@ -787,14 +844,25 @@ void ARunner::Ability_Implementation(bool Ult)
             P->LaunchCharacter(GetActorRightVector()*950+FVector(0,0,420),true,true);
         }
         Charge=0;
-        PowerMode=1;
-        UltEnd=Clock+(Hero==2 ? 16 : Hero==0 ? 6 : 5);
-        SkillAt=0;
+        PowerMode=Hero==Asher ? AsherMirror : 1;
+        UltEnd=Clock+(Hero==Asher ? AsherDuration : Hero==2 ? 16 : Hero==0 ? 6 : 5);
+        if (Hero!=Asher) SkillAt=0;
+        ForceNetUpdate();
         Effect(GetActorLocation(),GetActorLocation(),6);
         return;
     }
     if (Clock < SkillAt) return;
-    if (Hero==2)
+    if (Hero==Asher)
+    {
+        const int Gain=FMath::Min(100-Armor,TemperUntil>Clock ? 40 : 20);
+        if (Gain<=0) return;
+        Armor+=Gain;
+        TemperUntil=0;
+        SkillAt=Clock+8.f;
+        if (!Bot) NotifyPilot(5,Gain);
+        ForceNetUpdate();
+    }
+    else if (Hero==2)
     {
         // Twin can trade places with a living double, otherwise sidestep.
         ARunner* Copy=nullptr;
