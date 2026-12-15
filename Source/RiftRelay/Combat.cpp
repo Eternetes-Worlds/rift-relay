@@ -39,11 +39,18 @@ bool ARunner::HeadOnLine(FVector Start, FVector End, double Radius) const
     return FMath::PointDistToSegmentSquared(Helmet,Start,End)<=FMath::Square(26.+Radius);
 }
 
-void ARunner::Hit(int Power, ARunner* Source, bool Head, bool Pierce)
+void ARunner::Hit(int Power, ARunner* Source, bool Head, bool Pierce, bool Reflected)
 {
     auto* S = GetWorld()->GetGameState<ARelayState>();
     if (!HasAuthority() || !Source || Power<=0 || HP <= 0 || S->Phase != Live) return;
     if (Source != this && (Source==Original || Source->Original==this || (Teams(S->Rule) && Side==Source->Side) || ProtectedUntil > S->Now())) return;
+    const float Clock=S->Now();
+    const int Mode=AsherMode(Clock);
+    if (Hero==Asher && Source!=this) TemperUntil=Clock+3.f;
+    // Split the original hit before armor. Reflections never reflect a second time.
+    const int Portion=FMath::RoundToInt(Power*.30f);
+    const int Returned=Mode==AsherMirror && !Reflected ? Portion : 0;
+    Power+=Mode==AsherSurge ? Portion : -Returned;
     int Absorbed = Pierce ? 0 : FMath::Min(Armor, Power * 2 / 3);
     int Taken = FMath::Min(Power, HP + Absorbed);
     Armor -= Absorbed;
@@ -67,6 +74,8 @@ void ARunner::Hit(int Power, ARunner* Source, bool Head, bool Pierce)
         if (IsValid(Credit) && !Credit->Bot) Credit->ReportHit(HP==0 ? -Taken : Taken,-1,Alias,Head);
     }
     if (!HP) S->Frag(this, Source);
+    if (Returned>0 && Source!=this && IsValid(Source) && Source->HP>0)
+        Source->Hit(Returned,this,false,Pierce,true);
 }
 
 void ARunner::Pickup()
@@ -117,6 +126,51 @@ void ARunner::Pickup()
         if (!Bot) NotifyPilot(2, SpotInfo.Kind);
         return;
     }
+}
+
+int Relay::PrismDamage(int Index, bool Head)
+{
+    const int Unit=Head ? 20 : 13;
+    // Divide the old center hit exactly. The eight outer rays retain full damage.
+    if (Index>=PrismCoreCount) return Unit;
+    return Unit/PrismCoreCount + int(Index<Unit%PrismCoreCount);
+}
+
+// Sample in camera space so the pattern stays consistent even when aiming straight up.
+Relay::FShotRays Relay::ShotRays(int Tool, FRandomStream& Random)
+{
+    FShotRays Rays;
+    auto AddRay=[&](float Angle, float Width, float Height)
+    {
+        const double A=FMath::DegreesToRadians(double(Angle));
+        Rays.Add(FVector(1.,FMath::Cos(A)*FMath::Tan(FMath::DegreesToRadians(Width)),
+            FMath::Sin(A)*FMath::Tan(FMath::DegreesToRadians(Height))).GetSafeNormal());
+    };
+    if (Tool==Pulse)
+    {
+        // A narrow, center-weighted horizontal ellipse.
+        const float R=Random.FRandRange(.06f,1.f);
+        AddRay(Random.FRandRange(0.f,360.f),1.15f*R,.72f*R);
+    }
+    else
+    {
+        // Jitter a small rotating cluster, with no guaranteed on-axis ray.
+        const float Phase=Random.FRandRange(0.f,45.f);
+        const float Spin=Random.FRandRange(0.f,360.f);
+        for (int i=0; i<PrismCoreCount; ++i)
+        {
+            const float Angle=Spin+i*(360.f/PrismCoreCount)+Random.FRandRange(-16.f,16.f);
+            const float Radius=Random.FRandRange(.35f,.94f);
+            AddRay(Angle,Radius,Radius);
+        }
+        for (int i=0; i<8; ++i)
+        {
+            const float Angle=Phase+i*45.f+Random.FRandRange(-10.f,10.f);
+            const float Radius=Random.FRandRange(3.9f,5.2f);
+            AddRay(Angle,Radius,Radius);
+        }
+    }
+    return Rays;
 }
 
 void ARunner::Shoot()
@@ -187,18 +241,13 @@ void ARunner::Shoot()
         if (--Orbs <= 0) { Orbs = 0; Kit = Eagle; }
         return;
     }
-    const int Count = Tool == Fan ? 9 : 1;
+    const auto Rays=ShotRays(Tool,ShotRandom);
+    const FQuat Rotation=View.Quaternion();
     struct FVolley { int Damage=0; bool Head=false; };
     TMap<ARunner*, FVolley, TInlineSetAllocator<8>> Impacts;
-    for (int n = 0; n < Count; ++n)
+    for (int n=0; n<Rays.Num(); ++n)
     {
-        FRotator Aim = View;
-        if (n > 0)
-        {
-            const float Theta = PI*.25f*n;
-            Aim += FRotator(4.5f*FMath::Cos(Theta),4.5f*FMath::Sin(Theta),0);
-        }
-        FVector End = From + Aim.Vector() * (Tool == Fan ? 1650.f : 11000.f);
+        FVector End=From+Rotation.RotateVector(Rays[n])*(Tool==Fan ? 1650.f : 11000.f);
         FHitResult Contact;
         if (GetWorld()->LineTraceSingleByChannel(Contact,From,End,ECC_Visibility,Query))
         {
@@ -208,13 +257,13 @@ void ARunner::Shoot()
                 auto& Volley=Impacts.FindOrAdd(P);
                 const bool Head=P->HeadOnLine(From,End);
                 Volley.Head|=Head;
-                Volley.Damage+=(Tool==Fan ? (Head?20:13) : (Head?36:18))*(Double?2:1);
+                Volley.Damage+=(Tool==Fan ? PrismDamage(n,Head) : (Head?36:18))*(Double?2:1);
             }
             else if (Contact.GetActor()==S->Geometry)
                 SurfaceHit(Contact.ImpactPoint,Contact.ImpactNormal,false);
             End=Contact.ImpactPoint;
         }
-        if (n == 0 || n % 2 == 1) Effect(Start, End, n ? Pellet : Tool);
+        if (n<PrismCoreCount || n%2==1) Effect(Start, End, n ? Pellet : Tool);
     }
     for (const auto& Pair : Impacts) Pair.Key->Hit(Pair.Value.Damage,this,Pair.Value.Head);
     if (Tool == Pulse && --Cells<=0) { Cells=0; Kit=Eagle; }
@@ -330,7 +379,8 @@ void ARunner::Think(float Dt)
             BotView = View;
             Controller->SetControlRotation(View);
             SetActorRotation(FRotator(0,View.Yaw,0));
-            if (Charge >= 100) Ability(true);
+            if (Charge>=100 && Hero==Asher && HP>65 && Best>950) Alternative();
+            else if (Charge >= 100) Ability(true);
             else if (Clock >= SkillAt && FMath::FRand() < .045f) Ability(false);
         }
         if (Clock >= MoveAt || FVector::Dist2D(Goal, Here) < 120 || GetVelocity().Size2D() < 65)
@@ -520,6 +570,12 @@ void ARunner::NotifyPilot_Implementation(int32 Kind, int32 Value)
 {
     const auto Clock = GetWorld()->GetTimeSeconds();
     HintKit=INDEX_NONE;
+    if (Kind==5)
+    {
+        Message=FString::Printf(TEXT("ЗАКАЛКА   +%d БРОНИ"),Value);
+        MessageUntil=Clock+1.2;
+        return;
+    }
     if (Kind==4)
     {
         Message=TEXT("НАВЕДИТЕСЬ НА ДРУГОГО ГЕРОЯ");
