@@ -55,7 +55,11 @@ void ARelayMode::HandleStartingNewPlayer_Implementation(APlayerController* Playe
 
 void ARelayMode::Logout(AController* Exiting)
 {
-    if (auto* P = Cast<ARunner>(Exiting->GetPawn())) P->ID = -1;
+    if (auto* P = Cast<ARunner>(Exiting->GetPawn()))
+    {
+        P->EndDuel();
+        P->ID=-1;
+    }
     Super::Logout(Exiting);
 }
 
@@ -206,7 +210,8 @@ void ARelayState::Respawn(ARunner* P)
     P->FocusAt = 0;
     P->Hero = P->NextHero;
     P->Firing = P->Hopping = false;
-    P->TemperUntil = P->ReturnAt = P->SkillAt = P->UltEnd = P->FireAt = P->AnchorUntil = 0;
+    P->EndDuel();
+    P->ReturnAt = P->SkillAt = P->UltEnd = P->FireAt = P->AnchorUntil = 0;
     P->ThinkAt = P->MoveAt = P->SparkUntil = 0;
     P->ProtectedUntil = Phase == Live ? Now() + 1.25f : 0;
     auto* Movement = P->GetCharacterMovement();
@@ -228,7 +233,8 @@ void ARelayState::Frag(ARunner* Lost, ARunner* By)
     Lost->Falls++;
     Lost->Firing = false;
     Lost->ReturnAt = Survival(Rule) ? 0 : Now() + 2;
-    Lost->TemperUntil = Lost->UltEnd = Lost->AnchorUntil = 0;
+    Lost->EndDuel();
+    Lost->UltEnd = Lost->AnchorUntil = 0;
     Lost->GetCharacterMovement()->DisableMovement();
     Lost->GetCapsuleComponent()->SetCollisionEnabled(ECollisionEnabled::NoCollision);
     Lost->Effect(Lost->GetActorLocation(), Lost->GetActorLocation(), Elimination);
@@ -390,24 +396,36 @@ void ARelayState::Tick(float Dt)
                     UE_LOG(LogTemp,Display,TEXT("RR NETWORK HOST stood=1"));
                     TestStep++;
                 }
-                // The remote player requests Asher, then invokes Q, E and R on the server.
+                // Exercise E -> Q -> R through real client RPCs and replicated state.
                 if (TestStep==4 && Other->NextHero==Asher)
                 {
                     Respawn(Other);
                     Other->ProtectedUntil=0;
+                    Other->TeleportTo({-2100,0,94},FRotator::ZeroRotator,false,true);
+                    auto* Host=CastChecked<ARunner>(GetWorld()->GetFirstPlayerController()->GetPawn());
+                    Host->TeleportTo({-1650,0,94},FRotator::ZeroRotator,false,true);
+                    Host->HP=100;
+                    Host->Armor=0;
+                    Host->ProtectedUntil=0;
                     Other->Charge=100;
                     TestStep++;
                 }
-                if (TestStep==5 && Other->AsherMode(Clock)==AsherMirror)
+                if (TestStep==5 && Other->DuelOpponent)
                 {
-                    auto* Host=CastChecked<ARunner>(GetWorld()->GetFirstPlayerController()->GetPawn());
-                    Host->HP=100;
-                    Host->Armor=0;
-                    Other->Hit(50,Host);
-                    UE_LOG(LogTemp,Display,TEXT("RR NETWORK ASHER mirror hostHP=%d clientHP=%d"),Host->HP,Other->HP);
+                    auto* Host=Other->DuelOpponent.Get();
+                    Host->Hit(20,Other);
+                    Other->Hit(20,Host);
+                    UE_LOG(LogTemp,Display,TEXT("RR NETWORK ASHER duel hostHP=%d clientHP=%d"),Host->HP,Other->HP);
                     TestStep++;
                 }
-                if (TestStep==6 && Other->Armor==40)
+                if (TestStep==6 && Other->AsherMode(Clock)==AsherGuard)
+                {
+                    auto* Host=CastChecked<ARunner>(GetWorld()->GetFirstPlayerController()->GetPawn());
+                    Other->Hit(50,Host);
+                    UE_LOG(LogTemp,Display,TEXT("RR NETWORK ASHER guard hostHP=%d clientHP=%d"),Host->HP,Other->HP);
+                    TestStep++;
+                }
+                if (TestStep==7 && Clock>=Other->UltEnd)
                 {
                     Other->ClearPower();
                     Other->Charge=100;
@@ -492,25 +510,39 @@ void ARelayState::Tick(float Dt)
             }
             if (P && TestStep==14 && P->Hero==Asher && P->Charge==100)
             {
-                P->Ability(true);
-                TestStep++;
+                PC->SetControlRotation(FRotator::ZeroRotator);
+                FVector End;
+                if (P->Foe(P->AimTarget(End)))
+                {
+                    TestTime=Elapsed+.15;
+                    TestStep++;
+                }
             }
-            if (P && TestStep==15 && P->HP==65 && P->TemperUntil>Clock && P->AsherMode(Clock)==AsherMirror)
+            if (P && TestStep==15 && Elapsed>=TestTime)
             {
                 P->Ability(false);
                 TestStep++;
             }
-            if (P && TestStep==16 && P->Armor==40 && P->Charge==100 && !P->PowerMode)
+            if (P && TestStep==16 && P->DuelOpponent && P->HP==77 && P->DuelOpponent->HP==77)
+            {
+                P->Ability(true);
+                TestStep++;
+            }
+            if (P && TestStep==17 && P->HP==42 && !P->DuelOpponent && P->AsherMode(Clock)==AsherGuard)
+                TestStep++;
+            if (P && TestStep==18 && P->Charge==100 && !P->PowerMode)
             {
                 P->Alternative();
                 TestStep++;
             }
-            if ((P && TestStep==17 && P->AsherMode(Clock)==AsherSurge) || Elapsed>20)
+            const bool Passed=P && TestStep==19 && P->AsherMode(Clock)==AsherSurge && P->Pace(Clock)==1.45;
+            if (Passed || Elapsed>26)
             {
-                if (P) UE_LOG(LogTemp,Display,TEXT("RR NETWORK ASHER client step=%d hp=%d armor=%d pace=%.1f"),
+                if (!Passed) UE_LOG(LogTemp,Error,TEXT("RR FAIL network Asher step=%d"),TestStep);
+                if (P) UE_LOG(LogTemp,Display,TEXT("RR NETWORK ASHER client step=%d hp=%d armor=%d pace=%.2f"),
                     TestStep,P->HP,P->Armor,P->Pace(Clock));
                 UE_LOG(LogTemp,Display,TEXT("RR NETWORK CLIENT phase=%d rule=%d arena=%d pilots=%d items=%d pawn=%s"),Phase,Rule,Built,Roster().Num(),BackAt.Num(),P ? *P->Alias : TEXT("missing"));
-                FPlatformMisc::RequestExit(false);
+                FPlatformMisc::RequestExitWithStatus(false,Passed ? 0 : 1);
             }
         }
     }

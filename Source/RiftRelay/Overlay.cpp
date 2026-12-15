@@ -132,7 +132,7 @@ void ARelayHUD::MenuPanel(ARelayPC* PC)
         DrawTexture(Logo,X*ScaleUI,Y*ScaleUI,480*ScaleUI,150*ScaleUI,0,.222f,1,.556f);
     else Label(TEXT("RIFT  /  RELAY"),X+26,Y+32,54,White);
     Box(X,Y+148,480,1,Fade(Ice,.45f));
-    Label(TEXT("V E R S U S    /    08"),X+16,Y+153,16,Ice);
+    Label(TEXT("V E R S U S    /    09"),X+16,Y+153,16,Ice);
     Label(PC->GetNetMode()==NM_Standalone ? TEXT("ЛОКАЛЬНЫЙ МАТЧ") : PC->HasAuthority()?TEXT("LAN    /    СЕРВЕР"):TEXT("LAN    /    ИГРОК"),X+463,Y+153,15,Pale,1);
     const bool Full=GetWorld()->GetGameViewport() && GetWorld()->GetGameViewport()->IsFullScreenViewport();
     const FString Captions[]={TEXT("Режим"),TEXT("Арена"),TEXT("Герой"),TEXT("Боты"),Survival(PC->Rule)?TEXT("Побед до конца"):TEXT("Фраги до победы"),
@@ -166,11 +166,11 @@ void ARelayHUD::MenuPanel(ARelayPC* PC)
     const TCHAR* Routes[]={TEXT("Площадки и боковые трамплины"),TEXT("Виадуки над нижними проходами"),
         TEXT("Колоннады и высокие балконы"),TEXT("Узкие мосты над пропастью"),TEXT("Два форта и обходные пандусы")};
     const TCHAR* Skill[]={TEXT("Рывок по направлению движения"),TEXT("Метка и возврат в течение 5 с"),TEXT("Шаг вбок или обмен с двойником"),
-        TEXT("Броня +20, после попадания +40")};
+        TEXT("Дуэль • +15% урона друг другу")};
     const TCHAR* First[]={TEXT("Быстрые рывки на 6 с"),TEXT("Двойной импульс на 5 с"),TEXT("Двойник под управлением ИИ на 16 с"),
-        TEXT("Отразить 30% • скорость −60% • 6 с")};
+        TEXT("Поглощение 30% • скорость −45% • 6 с")};
     const TCHAR* Second[]={TEXT("Ударная волна и взлёт"),TEXT("Полная броня и возврат к метке"),TEXT("Копия героя противника на 7 с"),
-        TEXT("Урон по вам +30% • скорость +60% • 6 с")};
+        TEXT("Урон по вам +30% • скорость +45% • 6 с")};
     const float L=R-416, T=Y+388;
     Box(L,T,416,356,Fade(Carbon,.94f));
     Box(L,T,416,3,Ice);
@@ -344,6 +344,27 @@ void ARelayHUD::Overlay(ARelayState* S, ARunner* P)
                 CY=Projected.Y/ScaleUI;
             }
         }
+        if (IsValid(P->DuelOpponent))
+        {
+            // Both pilots see their rival. Only mark the reticle on a direct sight line.
+            const bool Locked=Target==P->DuelOpponent;
+            const float Top=Last ? 145.f : 122.f;
+            const auto Accent=Locked ? Sun : White;
+            Box(X-161,Top,322,32,Fade(Night,.93f));
+            Box(X-161,Top,4,32,Sun);
+            Label(TEXT("ДУЭЛЬ   /   ")+P->DuelOpponent->Alias.Left(14),X-145,Top+6,16,Accent);
+            Label(TEXT("+15% ОБОИМ"),X+149,Top+6,16,Sun,1);
+            if (Locked)
+                for (int i : {-1,1})
+                {
+                    Box(CX+26*i-2.5f,CY-8,5,16,Night);
+                    Box(CX+23*i-5,CY-9,10,4,Night);
+                    Box(CX+23*i-5,CY+5,10,4,Night);
+                    Box(CX+26*i-1.5f,CY-7,3,14,Sun);
+                    Box(CX+23*i-4,CY-8,8,2,Sun);
+                    Box(CX+23*i-4,CY+6,8,2,Sun);
+                }
+        }
         if (!Target) PickupHint(S,P,FVector2D(CX,CY));
         const float Gap=P->Kit==Eagle ? 7+P->EagleSpread(Now)*3.3f : 7+P->Kick*(P->ShotKit==Pulse ? 3 : 8);
         const bool Frag=Time-P->FragsAt<.55f;
@@ -407,26 +428,27 @@ void ARelayHUD::Overlay(ARelayState* S, ARunner* P)
     Box(X-137,H-94,132,64,Fade(Night,.94f));
     Box(X+5,H-94,132,64,ReadyUlt?Sun:Fade(Night,.94f));
     const int Mode=P->AsherMode(Now);
-    const bool Heated=P->Hero==Asher && P->TemperUntil>Now && P->SkillAt<=Now;
-    FString Action = P->Hero==Asher ? TEXT("ЗАКАЛКА") : P->Hero==0 ? TEXT("РЫВОК") : P->Hero==2 ? TEXT("СДВИГ") : P->AnchorUntil>Now ? TEXT("ВОЗВРАТ") : TEXT("МЕТКА");
+    const bool Dueling=P->Hero==Asher && IsValid(P->DuelOpponent);
+    FString Action = P->Hero==Asher ? TEXT("ДУЭЛЬ") : P->Hero==0 ? TEXT("РЫВОК") : P->Hero==2 ? TEXT("СДВИГ") : P->AnchorUntil>Now ? TEXT("ВОЗВРАТ") : TEXT("МЕТКА");
     Label(TEXT("E   /   ")+Action,X-71,H-86,15,Muted,.5f);
-    Label(P->SkillAt<=Now ? (P->Hero==Asher ? (P->Armor>=100 ? TEXT("МАКС.") : Heated ? TEXT("+40 AP") : TEXT("+20 AP")) :
-        TEXT("ГОТОВО")) : FString::Printf(TEXT("%.1f"),P->SkillAt-Now),X-71,H-65,21,Heated?Sun:Mint,.5f);
-    Label(Mode==AsherMirror ? TEXT("ЗЕРКАЛО") : Mode==AsherSurge ? TEXT("РАЗГОН") : TEXT("Q  /  R   УЛЬТА"),X+71,H-86,15,ReadyUlt?Night:Muted,.5f);
+    const FString Status=Dueling ? TEXT("+15%") : Mode ? TEXT("БЛОК") :
+        P->SkillAt<=Now ? FString(TEXT("ГОТОВО")) : FString::Printf(TEXT("%.1f"),P->SkillAt-Now);
+    Label(Status,X-71,H-65,21,Dueling ? Sun : Mode ? Muted : Mint,.5f);
+    Label(Mode==AsherGuard ? TEXT("ПОГЛОЩЕНИЕ") : Mode==AsherSurge ? TEXT("РАЗГОН") : TEXT("Q  /  R   УЛЬТА"),X+71,H-86,15,ReadyUlt?Night:Muted,.5f);
     Label(P->UltEnd>Now ? FString::Printf(TEXT("%.1f"),P->UltEnd-Now) : Number(P->Charge)+TEXT("%"),X+71,H-65,21,ReadyUlt?Night:White,.5f);
     Box(X+5,H-34,1.32*P->Charge,4,Sun);
     if (P->Charge>=100 && P->UltEnd<=Now)
     {
         Box(X-175,H-132,350,32,Fade(Night,.89f));
         Label(P->Hero==0 ? TEXT("Q  Рывки       R  Волна") : P->Hero==1 ? TEXT("Q  Двойной импульс       R  Броня") :
-            P->Hero==Asher ? TEXT("Q  Зеркало       R  Разгон") : TEXT("Q  Двойник       R  Копия цели"),X,H-127,18,Mint,.5f);
+            P->Hero==Asher ? TEXT("Q  Поглощение       R  Разгон") : TEXT("Q  Двойник       R  Копия цели"),X,H-127,18,Mint,.5f);
     }
     Box(30,27,178,55,Fade(Night,.83f));
     const double Speed=P->GetVelocity().Size2D();
     const bool Boosted=Speed>BaseSpeed(P->Kit)+20;
     Label(FString::Printf(TEXT("%.1f м/с"),Speed/100.),43,32,20,Boosted?Sun:Mint);
     if (P->bIsCrouched) Label(TEXT("CTRL"),195,33,16,Mint,1);
-    else if (Mode) Label(Mode==AsherMirror ? TEXT("−60%") : TEXT("+60%"),195,33,18,Mode==AsherMirror?Mint:Sun,1);
+    else if (Mode) Label(Mode==AsherGuard ? TEXT("−45%") : TEXT("+45%"),195,33,18,Mode==AsherGuard?Mint:Sun,1);
     else if (Boosted) Label(FString::Printf(TEXT("+%.0f%%"),100*(Speed/BaseSpeed(P->Kit)-1)),195,33,18,Sun,1);
     Label(TEXT("F1   МЕНЮ     TAB   СЧЁТ"),43,58,14,White);
 }
@@ -717,7 +739,7 @@ void ARelayHUD::DrawHUD()
                 break;
             }
             case 38:
-                UE_LOG(LogTemp,Display,TEXT("RR ASHER mirror speed=%.1f"),P->GetVelocity().Size2D());
+                UE_LOG(LogTemp,Display,TEXT("RR ASHER guard speed=%.1f"),P->GetVelocity().Size2D());
                 P->Hit(84,S->Roster().Last());
                 PC->InputKey(FInputKeyEventArgs::CreateSimulated(EKeys::W,IE_Released,0.f));
                 NextShot=Time+.11;
@@ -728,35 +750,53 @@ void ARelayHUD::DrawHUD()
                 break;
             case 40:
                 PC->ThirdPerson=true;
-                P->Ability(false);
                 NextShot=Time+.6;
                 break;
             case 41:
-                FScreenshotRequest::RequestScreenshot(FPaths::ProjectSavedDir()/TEXT("AsherMirror.png"),true,false);
+                FScreenshotRequest::RequestScreenshot(FPaths::ProjectSavedDir()/TEXT("AsherGuard.png"),true,false);
                 NextShot=Time+.18;
                 break;
             case 42:
+            {
                 P->ClearPower();
+                PC->ThirdPerson=false;
+                auto* Rival=S->Roster().Last();
+                Rival->ProtectedUntil=0;
+                Rival->SetActorLocation(P->GetActorLocation()+FVector(710,-250,0));
+                Rival->Goal=Rival->GetActorLocation();
+                PC->SetControlRotation((Rival->GetActorLocation()-P->GetActorLocation()-FVector(0,0,P->ViewOffset())).Rotation());
+                P->Ability(false);
+                NextShot=Time+.5;
+                break;
+            }
+            case 43:
+                UE_LOG(LogTemp,Display,TEXT("RR ASHER duel active=%d"),int(P->DuelOpponent!=nullptr));
+                FScreenshotRequest::RequestScreenshot(FPaths::ProjectSavedDir()/TEXT("AsherDuel.png"),true,false);
+                NextShot=Time+.25;
+                break;
+            case 44:
+                PC->ThirdPerson=true;
+                PC->SetControlRotation(FRotator::ZeroRotator);
                 P->Charge=100;
                 P->Alternative();
                 PC->InputKey(FInputKeyEventArgs::CreateSimulated(EKeys::W,IE_Pressed,1.f));
                 NextShot=Time+.4;
                 break;
-            case 43:
+            case 45:
                 UE_LOG(LogTemp,Display,TEXT("RR ASHER surge speed=%.1f"),P->GetVelocity().Size2D());
                 FScreenshotRequest::RequestScreenshot(FPaths::ProjectSavedDir()/TEXT("AsherSurge.png"),true,false);
                 PC->InputKey(FInputKeyEventArgs::CreateSimulated(EKeys::W,IE_Released,0.f));
                 NextShot=Time+.2;
                 break;
-            case 44:
+            case 46:
                 S->Finish(P,0,false);
                 NextShot=Time+.35;
                 break;
-            case 45:
+            case 47:
                 PC->InputKey(FInputKeyEventArgs::CreateSimulated(EKeys::Enter,IE_Pressed,1.f));
                 NextShot=Time+.9;
                 break;
-            case 46:
+            case 48:
                 UE_LOG(LogTemp,Display,TEXT("RR ASHER results menu=%d music=%d"),int(PC->Menu()),int(PC->MenuTrack!=nullptr));
                 FScreenshotRequest::RequestScreenshot(FPaths::ProjectSavedDir()/TEXT("AsherMenu.png"),true,false);
                 NextShot=Time+.25;

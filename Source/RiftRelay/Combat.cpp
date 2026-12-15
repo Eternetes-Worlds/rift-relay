@@ -39,18 +39,55 @@ bool ARunner::HeadOnLine(FVector Start, FVector End, double Radius) const
     return FMath::PointDistToSegmentSquared(Helmet,Start,End)<=FMath::Square(26.+Radius);
 }
 
-void ARunner::Hit(int Power, ARunner* Source, bool Head, bool Pierce, bool Reflected)
+void ARunner::Destroyed()
+{
+    if (HasAuthority()) EndDuel();
+    Super::Destroyed();
+}
+
+void ARunner::EndDuel()
+{
+    auto* Other=DuelOpponent.Get();
+    if (!Other) return;
+    DuelOpponent=nullptr;
+    ForceNetUpdate();
+    if (IsValid(Other) && Other->DuelOpponent==this)
+    {
+        Other->DuelOpponent=nullptr;
+        Other->ForceNetUpdate();
+    }
+}
+
+void ARunner::TryDuel(float Clock)
+{
+    // Ability runs on the server. Use the same first blocking hit as the reticle.
+    if (DuelOpponent) return;
+    FVector End;
+    auto* Other=AimTarget(End);
+    if (Clock<UltEnd || !Foe(Other) || Other->Replica || Other->ProtectedUntil>Clock ||
+        Other->DuelOpponent || Clock<Other->UltEnd)
+    {
+        if (!Bot) NotifyPilot(5,Clock<UltEnd ? 1 : !Foe(Other) ? 0 : 2);
+        return;
+    }
+    DuelOpponent=Other;
+    Other->DuelOpponent=this;
+    SkillAt=Clock+DuelCooldown;
+    ForceNetUpdate();
+    Other->ForceNetUpdate();
+}
+
+void ARunner::Hit(int Power, ARunner* Source, bool Head, bool Pierce)
 {
     auto* S = GetWorld()->GetGameState<ARelayState>();
     if (!HasAuthority() || !Source || Power<=0 || HP <= 0 || S->Phase != Live) return;
     if (Source != this && (Source==Original || Source->Original==this || (Teams(S->Rule) && Side==Source->Side) || ProtectedUntil > S->Now())) return;
-    const float Clock=S->Now();
-    const int Mode=AsherMode(Clock);
-    if (Hero==Asher && Source!=this) TemperUntil=Clock+3.f;
-    // Split the original hit before armor. Reflections never reflect a second time.
-    const int Portion=FMath::RoundToInt(Power*.30f);
-    const int Returned=Mode==AsherMirror && !Reflected ? Portion : 0;
-    Power+=Mode==AsherSurge ? Portion : -Returned;
+    // Apply just one modifier before armor, including self damage for both stances.
+    const int Mode=AsherMode(S->Now());
+    if (Mode==AsherGuard) Power=FMath::RoundToInt(Power*.70f);
+    else if (Mode==AsherSurge) Power=FMath::RoundToInt(Power*1.30f);
+    else if (DuelOpponent==Source && Source->DuelOpponent==this)
+        Power=FMath::RoundToInt(Power*1.15f);
     int Absorbed = Pierce ? 0 : FMath::Min(Armor, Power * 2 / 3);
     int Taken = FMath::Min(Power, HP + Absorbed);
     Armor -= Absorbed;
@@ -74,8 +111,6 @@ void ARunner::Hit(int Power, ARunner* Source, bool Head, bool Pierce, bool Refle
         if (IsValid(Credit) && !Credit->Bot) Credit->ReportHit(HP==0 ? -Taken : Taken,-1,Alias,Head);
     }
     if (!HP) S->Frag(this, Source);
-    if (Returned>0 && Source!=this && IsValid(Source) && Source->HP>0)
-        Source->Hit(Returned,this,false,Pierce,true);
 }
 
 void ARunner::Pickup()
@@ -572,7 +607,8 @@ void ARunner::NotifyPilot_Implementation(int32 Kind, int32 Value)
     HintKit=INDEX_NONE;
     if (Kind==5)
     {
-        Message=FString::Printf(TEXT("ЗАКАЛКА   +%d БРОНИ"),Value);
+        Message=Value==1 ? TEXT("ДУЭЛЬ НЕДОСТУПНА ПРИ УЛЬТЕ") :
+            Value==2 ? TEXT("ЦЕЛЬ НЕДОСТУПНА ДЛЯ ДУЭЛИ") : TEXT("НАВЕДИТЕСЬ НА ВРАГА");
         MessageUntil=Clock+1.2;
         return;
     }

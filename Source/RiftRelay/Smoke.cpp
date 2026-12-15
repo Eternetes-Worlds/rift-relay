@@ -263,53 +263,86 @@ void ARelayState::TestTick()
             SetPhase(Live,60);
             A->HP=B->HP=100;
             A->Armor=B->Armor=0;
-            A->Charge=100;
-            A->Ability(true);
-            Expect(A->Pace(Now())==.4 && A->Charge==0 && A->UltEnd>Now()+5.9f,TEXT("Asher Q pace and duration"));
-            A->Hit(50,B);
-            Expect(A->HP==65 && B->HP==85 && A->TemperUntil>Now(),TEXT("Asher Q split 35/15"));
+            A->SkillAt=0;
+            PC->SetControlRotation(FRotator(60,0,0));
             A->Ability(false);
+            Expect(!A->DuelOpponent && !A->SkillAt,TEXT("missed duel has no cooldown"));
+            PC->SetControlRotation(FRotator::ZeroRotator);
+            Rule=TDM;
+            const int TeamB=B->Side;
+            B->Side=A->Side;
             A->Ability(false);
-            Expect(A->Armor==40 && A->SkillAt>Now()+7.9f,TEXT("Asher E enhanced and cooldown"));
+            Expect(!A->DuelOpponent && !A->SkillAt,TEXT("no duel with teammate"));
+            B->Side=TeamB;
+            Rule=DM;
+            B->ProtectedUntil=Now()+1;
+            A->Ability(false);
+            Expect(!A->DuelOpponent && !A->SkillAt,TEXT("spawn protection rejects duel"));
+            B->ProtectedUntil=0;
             B->Hero=Asher;
             B->Charge=100;
-            B->Ability(true);
-            A->Hit(20,B,true,true);
-            Expect(A->HP==51 && B->HP==79 && A->Armor==40,TEXT("Asher reflection cannot bounce, pierce preserved"));
-            A->ProtectedUntil=Now()+1;
-            A->Hit(100,B);
-            Expect(A->HP==51 && B->HP==79,TEXT("Asher protection precedes reflection"));
-            A->ProtectedUntil=0;
-            A->ClearPower();
+            B->Alternative();
+            A->Ability(false);
+            Expect(!A->DuelOpponent && !A->SkillAt,TEXT("no duel with active ultimate"));
             B->ClearPower();
-            A->Charge=100;
-            A->Alternative();
-            Expect(A->Pace(Now())==1.6 && A->Charge==0 && A->Pace(Now()+6.1f)==1.,TEXT("Asher R pace and expiry"));
-            A->Armor=0;
+            A->Ability(false);
+            Expect(A->DuelOpponent==B && B->DuelOpponent==A && A->SkillAt>Now()+7.9f,TEXT("Asher locks a mutual duel on aim"));
+            B->Hit(20,A);
             A->Hit(20,B);
-            Expect(A->HP==25 && B->HP==79,TEXT("Asher R incoming damage +30 percent"));
-            B->Hit(10,A);
-            Expect(B->HP==69,TEXT("Asher R outgoing damage unchanged"));
-            A->Hit(10,A);
-            Expect(A->HP==12,TEXT("Asher R self damage"));
-            A->ClearPower();
-            A->TemperUntil=A->SkillAt=0;
-            A->Ability(false);
-            Expect(A->Armor==20,TEXT("Asher E standard armor"));
-            A->Armor=96;
-            A->SkillAt=0;
-            A->Ability(false);
-            Expect(A->Armor==100,TEXT("Asher E cap"));
-            A->SkillAt=0;
-            A->Ability(false);
-            Expect(A->SkillAt==0,TEXT("Asher E full armor refund"));
+            Expect(A->HP==77 && B->HP==77,TEXT("duel increases both directions by 15 percent"));
+            A->Charge=99;
+            A->Alternative();
+            Expect(A->DuelOpponent==B,TEXT("failed ultimate does not break duel"));
+            A->Hit(20,C);
+            B->Hit(20,C);
+            A->Hit(20,A);
+            Expect(A->HP==37 && B->HP==57,TEXT("outsiders and self damage ignore duel"));
             A->Charge=100;
             A->Ability(true);
+            Expect(!A->DuelOpponent && !B->DuelOpponent,TEXT("Q cancels both sides of duel"));
+            Expect(A->Pace(Now())==.55 && A->Charge==0 && A->UltEnd>Now()+5.9f,TEXT("Asher Q pace and duration"));
+            A->SkillAt=0;
+            A->Ability(false);
+            Expect(!A->DuelOpponent && !A->SkillAt,TEXT("cannot duel during Guard"));
+            A->HP=100;
+            A->Hit(50,B);
+            Expect(A->HP==65 && B->HP==57,TEXT("Guard absorbs 30 percent without returning damage"));
+            A->Armor=40;
+            A->Hit(20,B,true,true);
+            Expect(A->HP==51 && A->Armor==40,TEXT("Guard reduces piercing damage"));
+            A->Hit(30,A);
+            Expect(A->HP==44 && A->Armor==26,TEXT("Guard reduces self damage before armor"));
             A->Armor=0;
+            A->ClearPower();
+            A->Ability(false);
+            B->Charge=100;
+            B->Ability(true);
+            Expect(!A->DuelOpponent && !B->DuelOpponent,TEXT("opponent ultimate clears duel"));
+            B->ClearPower();
+            A->Ability(false);
+            Expect(!A->DuelOpponent,TEXT("early cancel preserves E cooldown"));
+            A->SkillAt=0;
+            A->Ability(false);
+            A->Charge=100;
+            A->Alternative();
+            Expect(!A->DuelOpponent && !B->DuelOpponent && A->Pace(Now())==1.45 &&
+                A->Charge==0 && A->Pace(Now()+6.1f)==1.,TEXT("R ends duel and boosts pace for six seconds"));
+            A->Hit(20,B);
+            B->Hit(10,A);
             A->Hit(10,A);
-            Expect(A->HP==5,TEXT("Asher Q reduces self damage only once"));
+            Expect(A->HP==5 && B->HP==47,TEXT("Surge amplifies incoming and self damage only"));
+            A->ClearPower();
+            A->SkillAt=0;
+            A->Ability(false);
+            Expect(B->DuelOpponent==A,TEXT("duel can restart after cooldown"));
             A->Hit(30,B);
-            Expect(!A->HP && B->HP==60 && A->PowerMode==0 && !A->TemperUntil,TEXT("Asher final reflection and death cleanup"));
+            Expect(!A->HP && !A->DuelOpponent && !B->DuelOpponent,TEXT("death releases surviving duelist"));
+            Respawn(A);
+            A->ProtectedUntil=0;
+            A->Charge=100;
+            A->Ability(true);
+            A->Hit(200,B);
+            Expect(!A->HP && B->HP==47 && !A->Charge && !A->PowerMode,TEXT("lethal Guard hit grants no charge or reflection"));
             break;
         }
         case 7:
@@ -573,6 +606,16 @@ void ARelayState::TestTick()
                 Expect(Travel>RunSpeed*1.12,TEXT("coordinated hop covers more forward distance"));
                 for (double Sign : {-1.,1.})
                 {
+                    const FVector Diagonal=(FVector::ForwardVector+Sign*Right).GetSafeNormal2D();
+                    FVector ForwardHop(RunSpeed,0,0),DiagonalHop=Diagonal*RunSpeed;
+                    for (int i=0;i<FPS;++i)
+                    {
+                        ForwardHop=MoveFlat(ForwardHop,Diagonal,0,0,1./FPS,RunSpeed,false);
+                        DiagonalHop=MoveFlat(DiagonalHop,Diagonal,0,0,1./FPS,RunSpeed,false);
+                    }
+                    Expect(ForwardHop.X>RunSpeed*.9 && ForwardHop.Y*Sign>RunSpeed*.3 &&
+                        ForwardHop.Y*Sign<RunSpeed*.45 && ForwardHop.Equals(DiagonalHop,.1) &&
+                        FMath::IsNearlyEqual(ForwardHop.Size2D(),RunSpeed,.1),TEXT("W plus side keeps forward speed without lateral drift"));
                     FVector Nudge(RunSpeed,0,0);
                     for (int i=0;i<FPS/10;++i)
                         Nudge=MoveFlat(Nudge,Sign*Right,0,0,1./FPS,RunSpeed,false);
@@ -948,6 +991,31 @@ void ARelayState::TestTick()
                 A->GetVelocity().Size2D(),A->GetVelocity().Z);
             Expect(A->GetVelocity().Z>100 && FMath::IsNearlyEqual(A->GetVelocity().Size2D(),StrafeExit,2.),
                 TEXT("next hop carries exit speed without another turn"));
+            Key(EKeys::SpaceBar,false);
+            GM->BeginMatch(DM,3,50,5,0,0);
+            SetPhase(Live,300);
+            BackAt.Init(Now()+60,Items().Num());
+            A->SetActorLocation({-2700,0,94});
+            PC->SetControlRotation(FRotator::ZeroRotator);
+            Key(EKeys::W,true);
+            TestTime=Now()+.35f;
+            break;
+        }
+        case 76:
+            HopStartX=A->GetActorLocation().X;
+            Key(EKeys::SpaceBar,true);
+            Key(EKeys::D,true);
+            TestTime=Now()+.82f;
+            break;
+        case 77:
+        {
+            const FVector Travel=A->GetActorLocation()-FVector(HopStartX,0,0);
+            UE_LOG(LogTemp,Display,TEXT("RR CONTROL diagonal forward=%.1f side=%.1f yaw=%.1f"),
+                Travel.X,Travel.Y,A->GetVelocity().Rotation().Yaw);
+            Expect(A->GetCharacterMovement()->IsFalling() && Travel.X>650 && Travel.Y>200 && Travel.Y<340,
+                TEXT("W+D stays predominantly forward late in a real jump"));
+            Key(EKeys::W,false);
+            Key(EKeys::D,false);
             Key(EKeys::SpaceBar,false);
             UE_LOG(LogTemp, Display, TEXT("RR TEST COMPLETE"));
             bTest = false;

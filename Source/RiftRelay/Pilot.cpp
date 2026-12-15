@@ -267,7 +267,7 @@ void URelayMovement::UpdateCharacterStateBeforeMovement(float Dt)
     const auto* Runner=Cast<ARunner>(CharacterOwner);
     const auto* State=GetWorld()->GetGameState<ARelayState>();
     const double NewScale=Runner && State ? Runner->Pace(State->Now()) : 1.;
-    // Slow horizontal momentum once on entering Mirror or leaving Surge.
+    // Slow horizontal momentum once on entering Guard or leaving Surge.
     // Never amplify a launch when a slowdown wears off.
     if (NewScale<PaceScale)
     {
@@ -303,6 +303,10 @@ void URelayMovement::SetPostLandedPhysics(const FHitResult& Hit)
 bool URelayMovement::DoJump(bool bReplayingMoves, float DeltaTime)
 {
     const bool Running=IsMovingOnGround() && Velocity.Size2D()>680 && (Velocity | Acceleration)>0;
+    // DoJump clears CurrentFloor. At the leading edge of a step the capsule
+    // can already be supported while a ray through its centre still sees the floor below.
+    const bool Supported=Running && CurrentFloor.IsWalkableFloor();
+    const double SupportZ=CurrentFloor.HitResult.ImpactPoint.Z;
     if (!Super::DoJump(bReplayingMoves,DeltaTime)) return false;
     if (!Running) return true;
     const FVector Feet=UpdatedComponent->GetComponentLocation()-
@@ -319,7 +323,8 @@ bool URelayMovement::DoJump(bool bReplayingMoves, float DeltaTime)
     };
     if (Sample(Front,Feet) && Sample(Back,Feet-Across))
     {
-        const double Rise=Front.ImpactPoint.Z-Back.ImpactPoint.Z;
+        const double Top=Supported ? FMath::Max(SupportZ,Front.ImpactPoint.Z) : Front.ImpactPoint.Z;
+        const double Rise=Top-Back.ImpactPoint.Z;
         if (Rise>=10 && Rise<=38)
             Velocity.Z+=FMath::Clamp(Rise*2.7,42.,61.);
     }
@@ -328,7 +333,7 @@ bool URelayMovement::DoJump(bool bReplayingMoves, float DeltaTime)
 
 namespace
 {
-    constexpr double EdgeLift=60.; // cm/s added to the initial ascent
+    constexpr double EdgeLift=72.; // Keep the glancing jump near 2.07 m with the stronger gravity.
 }
 
 void URelayMovement::PhysFalling(float Dt, int32 Iterations)
@@ -421,6 +426,10 @@ FVector Relay::MoveFlat(FVector Flat, FVector Wish, double ViewYaw, double TurnR
     const double Heading=Flat.Rotation().Yaw;
     const double Lead=FMath::FindDeltaAngleDegrees(Heading,ViewYaw)*FMath::Sign(Side);
     const double Drive=FMath::Sqrt(Sweep)*(1.-FMath::SmoothStep(36.,68.,Lead));
+    // W plus a side key is a forward jump with a correction. Give forward
+    // priority in air without changing the speed, yaw gain or pure A/D steering.
+    if (!Ground && Lateral && Along>.45)
+        Wish=(Forward*Along+FVector(-Forward.Y,Forward.X,0)*Side*.42).GetSafeNormal2D();
     const double Projection=Flat|Wish;
     const double Brake=Dt*BrakeFraction;
     const double Transfer=FMath::Lerp(.25,1.,FMath::SmoothStep(50.,300.,Rate));
@@ -496,8 +505,8 @@ ARunner::ARunner(const FObjectInitializer& Init) :
     M->GetNavAgentPropertiesRef().bCanCrouch=true;
     M->SetCrouchedHalfHeight(60.f);
     M->MaxWalkSpeedCrouched=460.f;
-    M->GravityScale = 1.53f;
-    M->JumpZVelocity = 742;
+    M->GravityScale = 1.60f;
+    M->JumpZVelocity = 750; // Slightly shorter airtime, still clears the inner shelf.
     M->MaxWalkSpeed = 2180;
     M->MaxAcceleration = 13300;
     M->AirControl = 1.f;
@@ -556,7 +565,7 @@ void ARunner::GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& OutLifetimeP
     DOREPLIFETIME(ARunner, Charge);
     DOREPLIFETIME(ARunner, SkillAt);
     DOREPLIFETIME(ARunner, UltEnd);
-    DOREPLIFETIME_CONDITION(ARunner, TemperUntil, COND_OwnerOnly);
+    DOREPLIFETIME_CONDITION(ARunner, DuelOpponent, COND_OwnerOnly);
     DOREPLIFETIME(ARunner, ReturnAt);
     DOREPLIFETIME(ARunner, ProtectedUntil);
     DOREPLIFETIME(ARunner, Anchor);
@@ -735,7 +744,6 @@ void ARunner::ClearPower()
     }
     UltEnd=0;
     PowerMode=0;
-    if (Hero!=Asher) TemperUntil=0;
 }
 
 void ARunner::RemoveCopy()
@@ -752,6 +760,8 @@ void ARunner::Alternative_Implementation()
     if (!Active() || Replica || Charge<100 || PowerMode) return;
     const float Clock=S->Now();
     const auto Here=GetActorLocation();
+    // Instant ultimates (including Kite's wave) must cancel before dealing damage.
+    if (Hero!=2) EndDuel();
     if (Hero==Asher)
     {
         PowerMode=AsherSurge;
@@ -777,6 +787,7 @@ void ARunner::Alternative_Implementation()
             Best=Dot;
         }
         if (!Mark) { NotifyPilot(4,0); return; }
+        EndDuel();
         SavedKit=Kit;
         SavedCells=Cells;
         SavedShards=Shards;
@@ -843,8 +854,9 @@ void ARunner::Ability_Implementation(bool Ult)
             if (!P->GetController()) { P->RemoveCopy(); return; }
             P->LaunchCharacter(GetActorRightVector()*950+FVector(0,0,420),true,true);
         }
+        EndDuel();
         Charge=0;
-        PowerMode=Hero==Asher ? AsherMirror : 1;
+        PowerMode=Hero==Asher ? AsherGuard : 1;
         UltEnd=Clock+(Hero==Asher ? AsherDuration : Hero==2 ? 16 : Hero==0 ? 6 : 5);
         if (Hero!=Asher) SkillAt=0;
         ForceNetUpdate();
@@ -854,13 +866,7 @@ void ARunner::Ability_Implementation(bool Ult)
     if (Clock < SkillAt) return;
     if (Hero==Asher)
     {
-        const int Gain=FMath::Min(100-Armor,TemperUntil>Clock ? 40 : 20);
-        if (Gain<=0) return;
-        Armor+=Gain;
-        TemperUntil=0;
-        SkillAt=Clock+8.f;
-        if (!Bot) NotifyPilot(5,Gain);
-        ForceNetUpdate();
+        TryDuel(Clock);
     }
     else if (Hero==2)
     {

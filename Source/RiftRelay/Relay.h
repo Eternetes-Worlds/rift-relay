@@ -55,8 +55,9 @@ namespace Relay
     }
     constexpr int Asher=3, HeroCount=4;
     // PowerMode 2 is reserved for Twin's borrowed kit.
-    constexpr int AsherMirror=1, AsherSurge=3;
+    constexpr int AsherGuard=1, AsherSurge=3;
     constexpr float AsherDuration=6.f;
+    constexpr float DuelCooldown=8.f;
     inline const TCHAR* Hero(int Id)
     {
         const TCHAR* Names[HeroCount]={TEXT("KITE"),TEXT("ECHO"),TEXT("TWIN"),TEXT("ASHER")};
@@ -287,17 +288,20 @@ public:
     UPROPERTY(Replicated) int32 Charge = 0;
     UPROPERTY(Replicated) float SkillAt = 0;
     UPROPERTY(Replicated) float UltEnd = 0;
-    UPROPERTY(Replicated) float TemperUntil = 0;
+    UPROPERTY(Replicated) TObjectPtr<ARunner> DuelOpponent;
+    virtual void Destroyed() override;
+    void EndDuel();
+    void TryDuel(float Clock);
     int AsherMode(float Clock) const
     {
         if (Hero!=Relay::Asher || UltEnd<=Clock) return 0;
         // Twin borrows the defensive stance, never the penalty of the second ultimate.
-        return PowerMode==2 ? Relay::AsherMirror : PowerMode;
+        return PowerMode==2 ? Relay::AsherGuard : PowerMode;
     }
     double Pace(float Clock) const
     {
         const int Mode=AsherMode(Clock);
-        return Mode==Relay::AsherMirror ? .4 : Mode==Relay::AsherSurge ? 1.6 : 1.;
+        return Mode==Relay::AsherGuard ? .55 : Mode==Relay::AsherSurge ? 1.45 : 1.;
     }
     UPROPERTY(Replicated) float ReturnAt = 0;
     UPROPERTY(Replicated) float ProtectedUntil = 0;
@@ -316,7 +320,7 @@ public:
     bool Active() const;
     bool Foe(const ARunner* Other) const;
     bool HeadOnLine(FVector Start, FVector End, double Radius = 0) const;
-    void Hit(int Power, ARunner* Source, bool Head=false, bool Pierce=false, bool Reflected=false);
+    void Hit(int Power, ARunner* Source, bool Head=false, bool Pierce=false);
     void Pop(FVector Center, ARunner* DirectHead=nullptr, bool JumpShot=false);
     UFUNCTION(NetMulticast, Unreliable) void SurfaceHit(FVector_NetQuantize10 Point, FVector_NetQuantizeNormal Normal, bool Blast);
     FRandomStream ShotRandom;

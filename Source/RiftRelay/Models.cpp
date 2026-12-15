@@ -255,7 +255,7 @@ void ARunner::Animate(float Dt)
     if (LastPaint != Paint)
     {
         const auto Color = Struck ? FLinearColor::White*6 : Replica ? Ink(0xb467ff)*3 :
-            Mode==AsherMirror ? Ink(0x54ecff)*2 : Mode==AsherSurge ? Ink(0xff6116)*2 : Ult ? Ink(0xffda19)*2 : (Teams(S->Rule) || !IsPlayerControlled() || !IsLocallyControlled() ? Relay::Side(Paint%2) : Ink(0x169f9b));
+            Mode==AsherGuard ? Ink(0x54ecff)*2 : Mode==AsherSurge ? Ink(0xff6116)*2 : Ult ? Ink(0xffda19)*2 : (Teams(S->Rule) || !IsPlayerControlled() || !IsLocallyControlled() ? Relay::Side(Paint%2) : Ink(0x169f9b));
         for (auto C : Plates) Tint(C,Color,true);
         Plates[1]->SetRelativeScale3D(Hero == 0 ? FVector(.17,.41,.58) : FVector(.32,.54,.35));
         LastPaint = Paint;
