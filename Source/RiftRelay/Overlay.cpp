@@ -132,7 +132,7 @@ void ARelayHUD::MenuPanel(ARelayPC* PC)
         DrawTexture(Logo,X*ScaleUI,Y*ScaleUI,480*ScaleUI,150*ScaleUI,0,.222f,1,.556f);
     else Label(TEXT("RIFT  /  RELAY"),X+26,Y+32,54,White);
     Box(X,Y+148,480,1,Fade(Ice,.45f));
-    Label(TEXT("V E R S U S    /    10"),X+16,Y+153,16,Ice);
+    Label(TEXT("V E R S U S    /    11"),X+16,Y+153,16,Ice);
     Label(PC->GetNetMode()==NM_Standalone ? TEXT("ЛОКАЛЬНЫЙ МАТЧ") : PC->HasAuthority()?TEXT("LAN    /    СЕРВЕР"):TEXT("LAN    /    ИГРОК"),X+463,Y+153,15,Pale,1);
     const bool Full=GetWorld()->GetGameViewport() && GetWorld()->GetGameViewport()->IsFullScreenViewport();
     const FString Captions[]={TEXT("Режим"),TEXT("Арена"),TEXT("Герой"),TEXT("Боты"),Survival(PC->Rule)?TEXT("Побед до конца"):TEXT("Фраги до победы"),
@@ -161,7 +161,7 @@ void ARelayHUD::MenuPanel(ARelayPC* PC)
     Label(PC->bSetup?TEXT("ПРОДОЛЖИТЬ"):TEXT("W S    /    A D"),X+117,Y+648,19,PC->bSetup?Ice:Pale,.5f);
     Box(X+243,Y+634,237,50,PC->Hover==10?Ink(0x873727):Steel);
     Label(PC->ConfirmExit?TEXT("ТОЧНО ВЫЙТИ?"):TEXT("ВЫЙТИ ИЗ ИГРЫ"),X+361,Y+648,19,White,.5f);
-    Label(TEXT("F1  Меню     H  Камера     G  Герой     1  Нож     Ctrl  Присед"),X+240,Y+702,16,Pale,.5f);
+    Label(TEXT("F1 Меню    H Камера    G Герой    R Перезарядка    Ctrl Присед"),X+240,Y+702,16,Pale,.5f);
 
     const TCHAR* Routes[]={TEXT("Площадки и боковые трамплины"),TEXT("Виадуки над нижними проходами"),
         TEXT("Колоннады и высокие балконы"),TEXT("Узкие мосты над пропастью"),TEXT("Два форта и обходные пандусы")};
@@ -180,12 +180,12 @@ void ARelayHUD::MenuPanel(ARelayPC* PC)
     Box(L+22,T+125,372,1,Fade(Pale,.25f));
     Label(Hero(PC->Hero),L+22,T+141,28,Ice);
     Label(TEXT("ОДИН ЗАРЯД   /   ДВЕ УЛЬТЫ"),R-21,T+151,14,Pale,1);
-    const TCHAR* Names[]={TEXT("E"),TEXT("Q"),TEXT("R")};
+    const TCHAR* Names[]={TEXT("Shift"),TEXT("Q"),TEXT("E")};
     const TCHAR* Tips[]={Skill[PC->Hero],First[PC->Hero],Second[PC->Hero]};
     for (int i=0;i<3;++i)
     {
         Box(L+22,T+192+48*i,34,34,Steel);
-        Label(Names[i],L+39,T+196+48*i,21,i?Ice:White,.5f);
+        Label(Names[i],L+39,T+(i?196:201)+48*i,i?21:14,i?Ice:White,.5f);
         Label(Tips[i],L+70,T+198+48*i,18,White);
     }
 }
@@ -303,11 +303,7 @@ void ARelayHUD::Overlay(ARelayState* S, ARunner* P)
     Box(X-144,78,288,29,Fade(Night,.89f));
     Label(Goal,X,81,18,White,.5f);
     if (Last) Label(FString::Printf(TEXT("РАУНД %d    /    В ИГРЕ %d"),S->Round,Alive),X,115,18,White,.5f);
-    if (S->FeedUntil>Now)
-    {
-        Box(W-291,30,261,33,Fade(Night,.87f));
-        Label(S->Feed,W-40,36,18,White,1);
-    }
+    DrawFeed(S,P);
     if (S->Phase == Results || PlayerOwner->IsInputKeyDown(EKeys::Tab)) { Scoreboard(S,P); return; }
     if (S->Phase == Break || S->Phase == Ready || P->HP<=0)
     {
@@ -415,14 +411,33 @@ void ARelayHUD::Overlay(ARelayState* S, ARunner* P)
     Box(48,H-48,143,7,Deep); Box(48,H-48,1.43*P->HP,7,P->HP<35 ? Side(1) : Mint);
     Box(196,H-48,80,7,Deep); Box(196,H-48,.80*P->Armor,7,Side(0));
     Box(W-320,H-117,290,87,Fade(Night,.94f));
-    Label(KitName(P->Kit),W-305,H-106,P->Kit==Eagle ? 26 : 31,White);
+    Label(KitName(P->Kit),W-305,H-106,P->Kit==Eagle ? 23 : 29,White);
     if (P->Kit==Blade)
     {
         const auto Damage=P->KiteBoost(Now) ? TEXT("ЛКМ 43    ПКМ 100") :
             P->Hero==1 && P->UltEnd>Now ? TEXT("ЛКМ 68    ПКМ 160") : TEXT("ЛКМ 34    ПКМ 80");
         Label(Damage,W-47,H-99,18,Sun,1);
     }
-    else Label(P->Kit==Orb?Number(P->Orbs):P->Kit==Fan?Number(P->Shards):P->Kit==Pulse?Number(P->Cells):TEXT("--"),W-47,H-107,30,Sun,1);
+    else if (P->Owns(P->Kit))
+    {
+        const int Capacity=Magazine[P->Kit].Size;
+        const int Loaded=P->Rounds[P->Kit];
+        const float Progress=P->ReloadProgress(Now);
+        const bool Busy=P->ReloadEnd>Now;
+        const auto Color=Busy ? Mint : Loaded*4<=Capacity ? Side(1) : Sun;
+        Label(Number(Loaded),W-90,H-110,29,Color,1);
+        Label(TEXT("/ ")+Number(Capacity),W-47,H-102,18,Muted,1);
+        const float Cell=258.f/Capacity;
+        for (int i=0;i<Capacity;++i)
+            Box(W-305+i*Cell,H-76,Cell-2,4,i<Loaded ? Color : Deep);
+        if (S->Phase==Live && P->HP>0 && (Busy || Loaded*4<=Capacity))
+        {
+            Box(W-281,H-153,251,32,Fade(Night,.94f));
+            Label(Busy ? FString::Printf(TEXT("ПЕРЕЗАРЯДКА    %.1f с"),P->ReloadEnd-Now) :
+                FString(TEXT("[R]    ПЕРЕЗАРЯДИТЬ")),W-155,H-148,17,Color,.5f);
+            if (Busy) Box(W-281,H-124,251*Progress,3,Mint);
+        }
+    }
     const TCHAR* Keys[] = {TEXT("1  ED"),TEXT("2  DE"),TEXT("3  PR"),TEXT("4  PL"),TEXT("5  NV")};
     for (int i=0;i<SlotCount;++i)
     {
@@ -443,12 +458,12 @@ void ARelayHUD::Overlay(ARelayState* S, ARunner* P)
         Label(P->SaveUntil>Time ? TEXT("СТРАХОВКА   /   50 HP") : TEXT("АУРА   /   БЛОК"),X,Y+32,18,Mint,.5f);
     }
     FString Action = P->Hero==RollHero ? TEXT("АУРА") : P->Hero==Asher ? TEXT("ДУЭЛЬ") : P->Hero==0 ? TEXT("РЫВОК") : P->Hero==2 ? TEXT("СДВИГ") : P->AnchorUntil>Now ? TEXT("ВОЗВРАТ") : TEXT("МЕТКА");
-    Label(TEXT("E   /   ")+Action,X-71,H-86,15,Muted,.5f);
+    Label(TEXT("SHIFT / ")+Action,X-71,H-86,14,Muted,.5f);
     const FString Status=Aura ? FString::Printf(TEXT("30%%  %.1f"),P->AuraUntil-Now) : Dueling ? TEXT("+15%") : Mode ? TEXT("БЛОК") :
         P->SkillAt<=Now ? FString(TEXT("ГОТОВО")) : FString::Printf(TEXT("%.1f"),P->SkillAt-Now);
     Label(Status,X-71,H-65,21,Dueling ? Sun : Mode ? Muted : Mint,.5f);
     Label(Fortune==Jackpot ? TEXT("ДЖЕКПОТ") : Fortune==Insurance ? TEXT("СТРАХОВКА") :
-        P->KiteBoost(Now) ? TEXT("РЫВКИ") : Mode==AsherGuard ? TEXT("ПОГЛОЩЕНИЕ") : Mode==AsherSurge ? TEXT("РАЗГОН") : TEXT("Q  /  R   УЛЬТА"),X+71,H-86,15,ReadyUlt?Night:Muted,.5f);
+        P->KiteBoost(Now) ? TEXT("РЫВКИ") : Mode==AsherGuard ? TEXT("ПОГЛОЩЕНИЕ") : Mode==AsherSurge ? TEXT("РАЗГОН") : TEXT("Q  /  E   УЛЬТА"),X+71,H-86,15,ReadyUlt?Night:Muted,.5f);
     Label(P->UltEnd>Now ? FString::Printf(TEXT("%.1f"),P->UltEnd-Now) : Number(P->Charge)+TEXT("%"),X+71,H-65,21,ReadyUlt?Night:White,.5f);
     if (Fortune==Jackpot)
     {
@@ -458,9 +473,9 @@ void ARelayHUD::Overlay(ARelayState* S, ARunner* P)
     if (P->Charge>=100 && P->UltEnd<=Now)
     {
         Box(X-175,H-132,350,32,Fade(Night,.89f));
-        Label(P->Hero==0 ? TEXT("Q  Рывки       R  Волна") : P->Hero==1 ? TEXT("Q  Двойной импульс       R  Броня") :
-            P->Hero==RollHero ? TEXT("Q  Джекпот       R  Страховка") :
-            P->Hero==Asher ? TEXT("Q  Поглощение       R  Разгон") : TEXT("Q  Двойник       R  Копия цели"),X,H-127,18,Mint,.5f);
+        Label(P->Hero==0 ? TEXT("Q  Рывки       E  Волна") : P->Hero==1 ? TEXT("Q  Двойной импульс       E  Броня") :
+            P->Hero==RollHero ? TEXT("Q  Джекпот       E  Страховка") :
+            P->Hero==Asher ? TEXT("Q  Поглощение       E  Разгон") : TEXT("Q  Двойник       E  Копия цели"),X,H-127,18,Mint,.5f);
     }
     Box(30,27,178,55,Fade(Night,.83f));
     const double Speed=P->GetVelocity().Size2D();
@@ -471,6 +486,68 @@ void ARelayHUD::Overlay(ARelayState* S, ARunner* P)
     else if (Mode) Label(Mode==AsherGuard ? TEXT("−45%") : TEXT("+45%"),195,33,18,Mode==AsherGuard?Mint:Sun,1);
     else if (Boosted) Label(FString::Printf(TEXT("+%.0f%%"),100*(Speed/BaseSpeed(P->Kit)-1)),195,33,18,Sun,1);
     Label(TEXT("F1   МЕНЮ     TAB   СЧЁТ"),43,58,14,White);
+}
+
+void ARelayHUD::DrawFeed(const ARelayState* S,const ARunner* P)
+{
+    const bool Team=Teams(S->Rule);
+    const float Clock=S->Now();
+    for (int i=0;i<S->Feed.Num();++i)
+    {
+        const auto& F=S->Feed[i];
+        const float Age=Clock-F.At;
+        if (Age>=7.f) continue;
+        const float Alpha=1.f-FMath::SmoothStep(6.f,7.f,Age);
+        const float Right=WUI-30+14*(1-FMath::SmoothStep(0.f,.16f,Age));
+        const float Top=22+i*38;
+        const float Mid=Top+17;
+        const bool Self=F.KillerID==INDEX_NONE;
+        const bool Scored=!Self && F.KillerID==P->ID;
+        const bool Lost=F.VictimID==P->ID;
+        const auto Accent=Scored ? Mint : Lost ? Side(1) : Muted;
+        const auto Attacker=Team ? Side(F.KillerSide) : Scored ? Mint : White;
+        const auto Victim=Team ? Side(F.VictimSide) : Lost ? Side(1) : White;
+        const float Left=Right-391;
+        Box(Left,Top,391,34,Fade(Night,.91f*Alpha));
+        Box(Left,Top,4,34,Fade(Accent,Alpha));
+        Label(Self ? TEXT("САМ") : F.Killer,Left+15,Top+6,18,Fade(Attacker,Alpha));
+        Label(F.Victim,Right-12,Top+6,18,Fade(Victim,Alpha),1);
+        const TCHAR* Cause=F.Tool==FallKill ? TEXT("ПАДЕНИЕ") : F.Tool==WaveKill ? TEXT("ВОЛНА") : KitName(F.Tool);
+        const int Icons=int(F.Head)+int(F.Ultimate);
+        const float Center=Left+190-Icons*12;
+        Box(Center-56,Top+4,112,26,Fade(Deep,Alpha));
+        Label(Cause,Center,Top+8,15,Fade(White,Alpha),.5f);
+        const auto Line=[&](float X,float Y,float X2,float Y2,FLinearColor Color,float Stroke=2.f)
+        {
+            DrawLine(X*ScaleUI,Y*ScaleUI,X2*ScaleUI,Y2*ScaleUI,Fade(Color,Alpha),Stroke*ScaleUI);
+        };
+        float Icon=Center+71;
+        if (F.Head)
+        {
+            const auto Red=Ink(0xff7965);
+            for (int j=0;j<16;++j)
+            {
+                const float A=j*PI/8, B=(j+1)*PI/8;
+                Line(Icon+7*FMath::Cos(A),Mid+7*FMath::Sin(A),Icon+7*FMath::Cos(B),Mid+7*FMath::Sin(B),Red);
+            }
+            for (int Sign : {-1,1})
+            {
+                Line(Icon+3*Sign,Mid,Icon+10*Sign,Mid,Red);
+                Line(Icon,Mid+3*Sign,Icon,Mid+10*Sign,Red);
+            }
+            Box(Icon-1.5,Mid-1.5,3,3,Fade(Red,Alpha));
+            Icon+=24;
+        }
+        if (F.Ultimate)
+        {
+            Line(Icon+4,Mid-10,Icon-5,Mid+1,Sun,3);
+            Line(Icon-6,Mid+1,Icon+6,Mid-1,Sun,3);
+            Line(Icon+5,Mid-1,Icon-4,Mid+10,Sun,3);
+            Icon+=24;
+        }
+        Line(Icon-2,Mid-5,Icon+3,Mid,Muted);
+        Line(Icon+3,Mid,Icon-2,Mid+5,Muted);
+    }
 }
 
 void ARelayHUD::DrawHUD()
@@ -534,9 +611,7 @@ void ARelayHUD::DrawHUD()
         {
             const auto* SpotInfo=Items().FindByPredicate([&](const Spot& Point){ return Point.Kind==View.Kind; });
             if (!SpotInfo) { FPlatformMisc::RequestExitWithStatus(false,1); return; }
-            P->Cells=60;
-            P->Shards=12;
-            P->Orbs=8;
+            for (int ItemKit : {Pulse,Fan,Orb}) P->Rounds[ItemKit]=Magazine[ItemKit].Size;
             PC->ThirdPerson=Index==UE_ARRAY_COUNT(Views)-1;
             P->Select(View.Kind==Rapid ? Pulse : View.Kind==Burst ? Fan : View.Kind==Nova ? Orb : Eagle);
             P->SetActorLocation(SpotInfo->Floor+View.Offset+FVector(0,0,94));
@@ -597,7 +672,7 @@ void ARelayHUD::DrawHUD()
         }
         else if (Frame == 6 && Time > 9)
         {
-            UE_LOG(LogTemp,Display,TEXT("RR CONTROL first_jump_z=%.1f ammo=%d"),P->GetActorLocation().Z,P->Shards);
+            UE_LOG(LogTemp,Display,TEXT("RR CONTROL first_jump_z=%.1f ammo=%d"),P->GetActorLocation().Z,P->Rounds[Fan]);
             PC->InputKey(FInputKeyEventArgs::CreateSimulated(EKeys::LeftMouseButton,IE_Released,0.f));
             Frame++;
         }
@@ -740,7 +815,7 @@ void ARelayHUD::DrawHUD()
                 NextShot=Time+.4;
                 break;
             case 37:
-                P->Orbs=3;
+                P->Rounds[Orb]=3;
                 P->Fifth();
                 PC->SetControlRotation(FRotator(2,-83,0));
                 P->Shoot();
@@ -843,6 +918,63 @@ void ARelayHUD::DrawHUD()
                 break;
             case 52:
                 FScreenshotRequest::RequestScreenshot(FPaths::ProjectSavedDir()/TEXT("Roll.png"),true,false);
+                NextShot=Time+.25;
+                break;
+            case 53:
+            {
+                PC->ThirdPerson=false;
+                GetWorld()->GetAuthGameMode<ARelayMode>()->BeginMatch(TDM,5,50,5,0,0);
+                S->SetPhase(Live,300);
+                S->BackAt.Init(S->Now()+60,Items().Num());
+                PC->SetControlRotation(FRotator(0,14,0));
+                auto Pilots=S->Roster();
+                for (auto* Pilot : Pilots)
+                {
+                    Pilot->ProtectedUntil=0;
+                    Pilot->ThinkAt=Pilot->MoveAt=1.e6f;
+                    Pilot->Goal=Pilot->GetActorLocation();
+                }
+                Pilots[1]->Hit(200,P,false,false,DamageKind::Shot,{Orb,false});
+                Pilots[2]->Hit(200,Pilots[3],false,false,DamageKind::Shot,{Pulse,true});
+                Pilots[5]->Hit(200,P,true,true,DamageKind::Shot,{Eagle,true});
+                P->Rounds[Eagle]=2;
+                P->Reload();
+                NextShot=Time+.49;
+                break;
+            }
+            case 54:
+                FScreenshotRequest::RequestScreenshot(FPaths::ProjectSavedDir()/TEXT("Reload.png"),true,false);
+                NextShot=Time+.8;
+                break;
+            case 55:
+                FScreenshotRequest::RequestScreenshot(FPaths::ProjectSavedDir()/TEXT("Feed.png"),true,false);
+                NextShot=Time+.15;
+                break;
+            case 56:
+                P->Rounds[Pulse]=0;
+                P->Fourth();
+                NextShot=Time+.73;
+                break;
+            case 57:
+                FScreenshotRequest::RequestScreenshot(FPaths::ProjectSavedDir()/TEXT("ReloadPulse.png"),true,false);
+                NextShot=Time+.25;
+                break;
+            case 58:
+                P->Rounds[Fan]=0;
+                P->Third();
+                NextShot=Time+.92;
+                break;
+            case 59:
+                FScreenshotRequest::RequestScreenshot(FPaths::ProjectSavedDir()/TEXT("ReloadPrism.png"),true,false);
+                NextShot=Time+.25;
+                break;
+            case 60:
+                P->Rounds[Orb]=0;
+                P->Fifth();
+                NextShot=Time+1.02;
+                break;
+            case 61:
+                FScreenshotRequest::RequestScreenshot(FPaths::ProjectSavedDir()/TEXT("ReloadNova.png"),true,false);
                 NextShot=Time+.25;
                 break;
             default:

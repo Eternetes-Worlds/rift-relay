@@ -146,7 +146,6 @@ void ARelayState::GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& OutLifet
     DOREPLIFETIME(ARelayState, Until);
     DOREPLIFETIME(ARelayState, Banner);
     DOREPLIFETIME(ARelayState, Feed);
-    DOREPLIFETIME(ARelayState, FeedUntil);
     DOREPLIFETIME(ARelayState, BackAt);
 }
 
@@ -173,7 +172,6 @@ void ARelayState::NewRound()
     Round++;
     Banner.Empty();
     Feed.Empty();
-    FeedUntil = 0;
     BackAt.Init(0, Items().Num());
     bContested = false;
     SetPhase(Ready, 3);
@@ -204,7 +202,8 @@ void ARelayState::Respawn(ARunner* P)
     P->ClearPower();
     if (!P->Bot && P->HasActorBegunPlay()) P->ResetControls();
     P->HP = 100;
-    P->Armor = P->Shards = P->Orbs = P->Cells = 0;
+    P->Armor=0;
+    P->ResetRounds();
     P->QueuedOrbUntil = -1;
     P->Kit = Eagle;
     P->FocusAt = 0;
@@ -226,11 +225,12 @@ void ARelayState::Respawn(ARunner* P)
     P->ForceNetUpdate();
 }
 
-void ARelayState::Frag(ARunner* Lost, ARunner* By)
+void ARelayState::Frag(ARunner* Lost, ARunner* By, FAttack Attack, bool Head)
 {
     if (Lost->Replica) { Lost->Effect(Lost->GetActorLocation(),Lost->GetActorLocation(),Elimination); Lost->RemoveCopy(); return; }
     if (By && By->Replica) By=By->Original;
     Lost->ClearPower();
+    Lost->ReloadEnd=0;
     Lost->Falls++;
     Lost->Firing = Lost->HeavyHeld = false;
     Lost->AuraUntil=0;
@@ -240,15 +240,27 @@ void ARelayState::Frag(ARunner* Lost, ARunner* By)
     Lost->GetCharacterMovement()->DisableMovement();
     Lost->GetCapsuleComponent()->SetCollisionEnabled(ECollisionEnabled::NoCollision);
     Lost->Effect(Lost->GetActorLocation(), Lost->GetActorLocation(), Elimination);
-    Feed = Lost->Alias + TEXT("   /   OUT");
+    FRelayFrag Entry;
+    Entry.Victim=Lost->Alias;
+    Entry.VictimID=Lost->ID;
+    Entry.VictimSide=Lost->Side;
+    Entry.Tool=Attack.Tool;
+    Entry.Head=Head;
+    Entry.Ultimate=Attack.Ultimate;
+    Entry.At=Now();
     if (By && By != Lost)
     {
         By->Kills++;
         if (Rule == TDM) (By->Side == 0 ? Blue : Red)++;
-        Feed = By->Alias + TEXT("   >   ") + Lost->Alias;
+        Entry.Killer=By->Alias;
+        Entry.KillerID=By->ID;
+        Entry.KillerSide=By->Side;
     }
-    FeedUntil = Now() + 3;
-    UE_LOG(LogTemp, Display, TEXT("RR frag: %s"), *Feed);
+    if (Feed.Num()==3) Feed.Pop(EAllowShrinking::No);
+    Feed.Insert(Entry,0);
+    ForceNetUpdate();
+    UE_LOG(LogTemp,Display,TEXT("RR frag: %s > %s tool=%d head=%d ult=%d"),
+        *Entry.Killer,*Entry.Victim,Entry.Tool,int(Head),int(Entry.Ultimate));
 }
 
 void ARelayState::Finish(ARunner* Winner, int Side, bool Draw)
@@ -384,7 +396,7 @@ void ARelayState::Tick(float Dt)
                             Pilot->Pickup();
                         }
                         UE_LOG(LogTemp,Display,TEXT("RR NETWORK HOST pickup=%d kept=%d hint=%d"),
-                            Host->Cells,int(Host->Kit==Eagle),int(Host->PickupLabel().Contains(TEXT("[4]"))));
+                            Host->Rounds[Pulse],int(Host->Kit==Eagle),int(Host->PickupLabel().Contains(TEXT("[4]"))));
                     }
                     TestStep++;
                 }
@@ -464,7 +476,7 @@ void ARelayState::Tick(float Dt)
                 TestTime=Elapsed;
                 PC->InputKey(FInputKeyEventArgs::CreateSimulated(EKeys::LeftMouseButton,IE_Pressed,1.f));
                 PC->InputKey(FInputKeyEventArgs::CreateSimulated(EKeys::W,IE_Pressed,1.f));
-                PC->InputKey(FInputKeyEventArgs::CreateSimulated(EKeys::E,IE_Pressed,1.f));
+                PC->InputKey(FInputKeyEventArgs::CreateSimulated(EKeys::LeftShift,IE_Pressed,1.f));
                 TestStep++;
             }
             const double Playing=Elapsed-TestTime;
@@ -503,7 +515,7 @@ void ARelayState::Tick(float Dt)
             if (P && TestStep==11 && Playing>3.25)
             {
                 UE_LOG(LogTemp,Display,TEXT("RR NETWORK CLIENT pickup=%d kept=%d hint=%d"),
-                    P->Cells,int(P->Kit==Eagle),int(P->PickupLabel().Contains(TEXT("[4]"))));
+                    P->Rounds[Pulse],int(P->Kit==Eagle),int(P->PickupLabel().Contains(TEXT("[4]"))));
                 PC->InputKey(FInputKeyEventArgs::CreateSimulated(EKeys::LeftControl,IE_Pressed,1.f));
                 PC->InputKey(FInputKeyEventArgs::CreateSimulated(EKeys::Four,IE_Pressed,1.f));
                 PC->InputKey(FInputKeyEventArgs::CreateSimulated(EKeys::Four,IE_Released,0.f));
@@ -545,7 +557,8 @@ void ARelayState::Tick(float Dt)
                 TestStep++;
             if (P && TestStep==18 && P->Charge==100 && !P->PowerMode)
             {
-                P->Alternative();
+                PC->InputKey(FInputKeyEventArgs::CreateSimulated(EKeys::E,IE_Pressed,1.f));
+                PC->InputKey(FInputKeyEventArgs::CreateSimulated(EKeys::E,IE_Released,0.f));
                 TestStep++;
             }
             if (P && TestStep==19 && P->AsherMode(Clock)==AsherSurge && P->Pace(Clock)==1.45)
@@ -580,12 +593,32 @@ void ARelayState::Tick(float Dt)
                 PC->InputKey(FInputKeyEventArgs::CreateSimulated(EKeys::RightMouseButton,IE_Released,0.f));
                 TestStep++;
             }
-            const bool Passed=P && TestStep==24 && P->HeavySwing && P->Dealt==66 && !P->HeadMark && P->Kills>0;
-            if (Passed || Elapsed>29)
+            if (P && TestStep==24 && P->HeavySwing && P->Dealt==66 && !P->HeadMark && P->Kills>0 &&
+                Feed.Num() && Feed[0].Tool==Blade && Feed[0].Ultimate && Feed[0].KillerID==P->ID)
+            {
+                UE_LOG(LogTemp,Display,TEXT("RR NETWORK ROLL heavy=1 dealt=66 feed=Edge ultimate=1"));
+                P->Second();
+                TestTime=Elapsed+.9;
+                TestStep++;
+            }
+            if (P && TestStep==25 && Elapsed>TestTime && P->Kit==Eagle)
+            {
+                PC->InputKey(FInputKeyEventArgs::CreateSimulated(EKeys::LeftMouseButton,IE_Pressed,1.f));
+                PC->InputKey(FInputKeyEventArgs::CreateSimulated(EKeys::LeftMouseButton,IE_Released,0.f));
+                TestStep++;
+            }
+            if (P && TestStep==26 && P->Rounds[Eagle]==6)
+            {
+                PC->InputKey(FInputKeyEventArgs::CreateSimulated(EKeys::R,IE_Pressed,1.f));
+                PC->InputKey(FInputKeyEventArgs::CreateSimulated(EKeys::R,IE_Released,0.f));
+                TestStep++;
+            }
+            if (P && TestStep==27 && P->ReloadEnd>Clock && P->Rounds[Eagle]==6) TestStep++;
+            const bool Passed=P && TestStep==28 && !P->ReloadEnd && P->Rounds[Eagle]==7;
+            if (Passed || Elapsed>32)
             {
                 if (!Passed) UE_LOG(LogTemp,Error,TEXT("RR FAIL network step=%d"),TestStep);
-                if (P) UE_LOG(LogTemp,Display,TEXT("RR NETWORK ROLL step=%d heavy=%d dealt=%d kills=%d"),
-                    TestStep,int(P->HeavySwing),P->Dealt,P->Kills);
+                if (P) UE_LOG(LogTemp,Display,TEXT("RR NETWORK RELOAD step=%d eagle=%d"),TestStep,P->Rounds[Eagle]);
                 UE_LOG(LogTemp,Display,TEXT("RR NETWORK CLIENT phase=%d rule=%d arena=%d pilots=%d items=%d pawn=%s"),Phase,Rule,Built,Roster().Num(),BackAt.Num(),P ? *P->Alias : TEXT("missing"));
                 FPlatformMisc::RequestExitWithStatus(false,Passed ? 0 : 1);
             }

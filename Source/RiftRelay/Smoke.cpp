@@ -137,17 +137,17 @@ void ARelayState::TestTick()
             const int RapidIndex=Items().IndexOfByPredicate([](const Spot& Item){return Item.Kind==Rapid;});
             A->SetActorLocation(Items()[RapidIndex].Floor+FVector(0,0,94));
             A->Pickup();
-            Expect(A->Kit==Eagle && A->Cells==60 && BackAt[RapidIndex]>Now() && A->PickupLabel().Contains(TEXT("[4]")),TEXT("Pulse pickup keeps Eagle and suggests 4"));
+            Expect(A->Kit==Eagle && A->Rounds[Pulse]==30 && BackAt[RapidIndex]>Now() && A->PickupLabel().Contains(TEXT("[4]")),TEXT("Pulse pickup keeps Eagle and suggests 4"));
             A->Second();
             A->Fourth();
             Expect(A->Kit==Pulse && !A->PickupLabel().Contains(TEXT("[4]")),TEXT("slot 4 after pickup hides hint"));
             A->SetActorLocation(Items()[7].Floor+FVector(0,0,94));
             A->Pickup();
-            Expect(A->Kit==Pulse && A->Shards==12 && A->PickupLabel().Contains(TEXT("[3]")),TEXT("Prism pickup keeps Pulse and suggests 3"));
+            Expect(A->Kit==Pulse && A->Rounds[Fan]==6 && A->PickupLabel().Contains(TEXT("[3]")),TEXT("Prism pickup keeps Pulse and suggests 3"));
             A->First();
             A->SetActorLocation(Items()[0].Floor+FVector(0,0,94));
             A->Pickup();
-            Expect(A->Kit==Blade && A->Orbs==8 && A->PickupLabel().Contains(TEXT("[5]")),TEXT("Nova pickup keeps knife and suggests 5"));
+            Expect(A->Kit==Blade && A->Rounds[Orb]==4 && A->PickupLabel().Contains(TEXT("[5]")),TEXT("Nova pickup keeps knife and suggests 5"));
             A->Fifth();
             Expect(A->Kit==Orb,TEXT("manual Nova selection"));
             A->Pop(Items()[0].Floor+FVector(0,0,10));
@@ -326,7 +326,7 @@ void ARelayState::TestTick()
             Expect(!A->DuelOpponent && !B->DuelOpponent,TEXT("opponent ultimate clears duel"));
             B->ClearPower();
             A->Ability(false);
-            Expect(!A->DuelOpponent,TEXT("early cancel preserves E cooldown"));
+            Expect(!A->DuelOpponent,TEXT("early cancel preserves Shift cooldown"));
             A->SkillAt=0;
             A->Ability(false);
             A->Charge=100;
@@ -427,13 +427,14 @@ void ARelayState::TestTick()
         {
             Expect(A->Kit==Eagle && A->FocusAt==0,TEXT("respawn sidearm ready"));
             A->Cycle();
-            Expect(A->Kit==Blade && !A->Cells,TEXT("respawn clears Pulse and scroll skips missing slots"));
+            Expect(A->Kit==Blade && !A->Owns(Pulse),TEXT("respawn clears Pulse and scroll skips missing slots"));
             A->Reverse();
             Expect(A->Kit==Eagle,TEXT("reverse wraps to sidearm"));
-            A->Cells=60;
+            A->Rounds[Pulse]=Magazine[Pulse].Size;
             A->Cycle();
             Expect(A->Kit==Pulse,TEXT("scroll selects owned Pulse"));
-            A->Shards=A->Orbs=10;
+            A->Rounds[Fan]=Magazine[Fan].Size;
+            A->Rounds[Orb]=Magazine[Orb].Size;
             A->Third();
             Expect(A->Kit==Fan,TEXT("slot 3 Prism"));
             A->Fifth();
@@ -495,10 +496,10 @@ void ARelayState::TestTick()
             C->HP=C->Armor=100;
             A->Pop(C->GetActorLocation()+FVector(-60,0,60));
             Expect(!A->HeadMark && A->Dealt<=122,TEXT("Nova splash cannot headshot"));
-            A->Orbs=1;
+            A->Rounds[Orb]=1;
             PC->SetControlRotation(FRotator(80,0,0));
             A->Shoot();
-            Expect(A->Orbs==0 && A->Kit==Eagle,TEXT("empty Nova returns to sidearm"));
+            Expect(A->Rounds[Orb]==0 && A->Kit==Orb && A->Owns(Orb) && A->ReloadEnd>Now(),TEXT("empty Nova starts reload and stays equipped"));
             GM->BeginMatch(DM,3,50,5,0,0);
             SetPhase(Live,300);
             BackAt.Init(Now()+60,Items().Num());
@@ -684,7 +685,7 @@ void ARelayState::TestTick()
         }
         case 38:
         {
-            A->Orbs=3;
+            A->Rounds[Orb]=3;
             A->Fifth();
             PC->SetControlRotation(FRotator(-89,0,0));
             Key(EKeys::LeftMouseButton,true);
@@ -694,8 +695,8 @@ void ARelayState::TestTick()
         }
         case 39:
         {
-            UE_LOG(LogTemp,Display,TEXT("RR CONTROL ground_nova z=%.1f hp=%d ammo=%d"),A->GetActorLocation().Z,A->HP,A->Orbs);
-            Expect(A->Orbs==2 && A->GetActorLocation().Z>93 && A->GetActorLocation().Z<140 && A->HP<=80,TEXT("standing Nova hops slightly"));
+            UE_LOG(LogTemp,Display,TEXT("RR CONTROL ground_nova z=%.1f hp=%d ammo=%d"),A->GetActorLocation().Z,A->HP,A->Rounds[Orb]);
+            Expect(A->Rounds[Orb]==2 && A->GetActorLocation().Z>93 && A->GetActorLocation().Z<140 && A->HP<=80,TEXT("standing Nova hops slightly"));
             Expect(Marks.Num()>0,TEXT("blast leaves a mark"));
             TestTime=Now()+.50f;
             break;
@@ -713,8 +714,8 @@ void ARelayState::TestTick()
             break;
         case 42:
         {
-            UE_LOG(LogTemp,Display,TEXT("RR CONTROL jump_nova z=%.1f hp=%d ammo=%d"),A->GetActorLocation().Z,A->HP,A->Orbs);
-            Expect(A->Orbs==1 && A->GetActorLocation().Z>415 && A->HP>80 && A->HP<100,TEXT("early rocket tap gives lift and reduced damage"));
+            UE_LOG(LogTemp,Display,TEXT("RR CONTROL jump_nova z=%.1f hp=%d ammo=%d"),A->GetActorLocation().Z,A->HP,A->Rounds[Orb]);
+            Expect(A->Rounds[Orb]==1 && A->GetActorLocation().Z>415 && A->HP>80 && A->HP<100,TEXT("early rocket tap gives lift and reduced damage"));
             GM->BeginMatch(DM,3,50,5,0,0);
             SetPhase(Live,300);
             BackAt.Init(Now()+60,Items().Num());
@@ -759,11 +760,11 @@ void ARelayState::TestTick()
             Expect(A->GetActorLocation().Z>348,TEXT("running takeoff across a low plinth reaches high lip"));
             Key(EKeys::W,false);
             Key(EKeys::SpaceBar,false);
-            A->Cells=1;
+            A->Rounds[Pulse]=1;
             A->Fourth();
             PC->SetControlRotation(FRotator(-89,0,0));
             A->Shoot();
-            Expect(A->Kit==Eagle && !A->Owns(Pulse) && !Marks.IsEmpty(),TEXT("Pulse final shot returns sidearm and marks floor"));
+            Expect(A->Kit==Pulse && A->Owns(Pulse) && A->ReloadEnd>Now() && !Marks.IsEmpty(),TEXT("Pulse final shot reloads and marks floor"));
             ClearMarks();
             Expect(Marks.IsEmpty(),TEXT("no stale marks"));
             TestTime=Now()+.1f;
@@ -1107,6 +1108,110 @@ void ARelayState::TestTick()
             Expect(B->HP==50 && !B->PowerMode && !B->Falls,TEXT("Insurance saves once"));
             B->Hit(100,A);
             Expect(!B->HP && B->Falls==1,TEXT("Insurance spent"));
+            if (Failed) return;
+            GM->BeginMatch(DM,3,50,5,0,0);
+            SetPhase(Live,300);
+            BackAt.Init(Now()+60,Items().Num());
+            TestTime=Now()+.15f;
+            break;
+        }
+        case 79:
+        {
+            Expect(Feed.IsEmpty() && A->Rounds[Eagle]==7 && !A->Owns(Pulse),TEXT("fresh loadout and feed"));
+            A->Reload();
+            Expect(!A->ReloadEnd,TEXT("full magazine ignores reload"));
+            PC->SetControlRotation(FRotator(80,0,0));
+            A->Shoot();
+            A->Reload();
+            const auto End=A->ReloadEnd;
+            A->Shoot();
+            A->Reload();
+            Expect(A->Rounds[Eagle]==6 && End==A->ReloadEnd && End>Now()+1.f,TEXT("manual reload blocks fire and restart"));
+            A->First();
+            A->Reload();
+            Expect(!A->ReloadEnd && A->Rounds[Eagle]==6,TEXT("switch cancels reload and Edge cannot reload"));
+            A->Second();
+            for (int i=0;i<6;++i) A->Shoot();
+            Expect(A->Rounds[Eagle]==0 && A->Owns(Eagle) && A->ReloadEnd>Now(),TEXT("Eagle auto reload on seventh shot"));
+            TestTime=Now()+.5f;
+            break;
+        }
+        case 80:
+            A->FireDown();
+            A->FireUp();
+            Expect(A->Rounds[Eagle]==0 && A->ReloadProgress(Now())>.3f && A->ReloadProgress(Now())<.7f,
+                TEXT("empty magazine cannot fire during animation"));
+            TestTime=Now()+.8f;
+            break;
+        case 81:
+        {
+            Expect(A->Rounds[Eagle]==7 && !A->ReloadEnd,TEXT("empty Eagle refills without pickup"));
+            A->Shoot();
+            Key(EKeys::R,true);
+            TestTime=Now()+.15f;
+            break;
+        }
+        case 82:
+            Key(EKeys::R,false);
+            Expect(A->ReloadEnd>Now() && A->Rounds[Eagle]==6,TEXT("R starts tactical reload"));
+            TestTime=Now()+1.2f;
+            break;
+        case 83:
+        {
+            Expect(!A->ReloadEnd && A->Rounds[Eagle]==7,TEXT("repeat reload has unlimited reserve"));
+            A->Rounds[Fan]=1;
+            A->Third();
+            A->Shoot();
+            Expect(A->Rounds[Fan]==0 && A->ReloadEnd>Now(),TEXT("Prism spends one per volley"));
+            A->First();
+            A->Third();
+            Expect(A->Kit==Fan && A->Rounds[Fan]==0 && A->ReloadEnd>Now(),TEXT("switching back restarts empty reload"));
+            A->Second();
+            A->Charge=100;
+            A->Ability(true);
+            B->Hit(200,A,true,true,DamageKind::Shot);
+            Expect(Feed.Num()==1 && Feed[0].KillerID==A->ID && Feed[0].VictimID==B->ID &&
+                Feed[0].Head && Feed[0].Ultimate && Feed[0].Tool==Eagle,TEXT("head and ultimate tags coexist"));
+            A->ClearPower();
+            A->First();
+            C->Hit(200,A);
+            D->Hit(200,A,false,false,DamageKind::Shot,{Orb,true});
+            Expect(Feed.Num()==3 && Feed[0].Tool==Orb && Feed[0].Ultimate && Feed[1].Tool==Blade &&
+                !Feed[1].Head && !Feed[1].Ultimate && Feed[2].VictimID==B->ID,TEXT("three independent kill records newest first"));
+            A->Third();
+            A->Hit(200,A,false,false,DamageKind::Other,{Orb,false});
+            Expect(Feed.Num()==3 && Feed[0].KillerID==INDEX_NONE && Feed[2].VictimID==C->ID &&
+                !A->ReloadEnd,TEXT("self elimination evicts oldest and stops reload"));
+            Respawn(A);
+            Expect(A->Rounds[Eagle]==7 && !A->Owns(Fan),TEXT("respawn clears picked magazines"));
+            if (Failed) return;
+            GM->BeginMatch(DM,3,50,5,0,0);
+            SetPhase(Live,300);
+            BackAt.Init(Now()+60,Items().Num());
+            TestTime=Now()+.15f;
+            break;
+        }
+        case 84:
+        {
+            A->Rounds[Orb]=1;
+            A->Fifth();
+            A->Charge=100;
+            A->Ability(true);
+            C->SetActorLocation(A->GetActorLocation()+FVector(800,0,0));
+            C->ProtectedUntil=0;
+            C->HP=20;
+            PC->SetControlRotation(FRotator::ZeroRotator);
+            A->Shoot();
+            A->First();
+            A->ClearPower();
+            TestTime=Now()+.45f;
+            break;
+        }
+        case 85:
+        {
+            Expect(Feed.Num()==1 && Feed[0].Tool==Orb && Feed[0].VictimID==C->ID &&
+                Feed[0].Head && Feed[0].Ultimate && A->Kit==Blade && !A->ReloadEnd,
+                TEXT("Nova remembers head, launcher and ultimate after switching and expiry"));
             if (Failed) return;
             UE_LOG(LogTemp, Display, TEXT("RR TEST COMPLETE"));
             bTest = false;

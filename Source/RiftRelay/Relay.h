@@ -27,6 +27,16 @@ namespace Relay
     enum Kit { Pulse, Fan, Orb, Blade, Eagle };
     constexpr int Slots[] = {Blade, Eagle, Fan, Pulse, Orb};
     constexpr int SlotCount = UE_ARRAY_COUNT(Slots);
+    struct FMagazine { int Size; float Seconds; };
+    // Indexed by Kit. A negative count means not collected, zero means empty.
+    constexpr FMagazine Magazine[] = {{30,1.45f},{6,1.65f},{4,1.85f},{0,0.f},{7,1.15f}};
+    static_assert(UE_ARRAY_COUNT(Magazine)==SlotCount);
+    constexpr int WaveKill=-2, FallKill=-3;
+    struct FAttack
+    {
+        int Tool=INDEX_NONE;
+        bool Ultimate=false;
+    };
     constexpr double EagleNear = 800., EagleFar = 3200.;
     constexpr float BloomRecovery = 12.f, MaxBloom = 8.f;
     constexpr int PrismCoreCount=5, PrismCount=PrismCoreCount+8;
@@ -85,7 +95,7 @@ namespace Relay
         return Names[FMath::Clamp(Index,0,4)];
     }
     enum EffectType { Tracer=0, Spread=1, Launch=2, Explosion=3, Shift=4, Elimination=5,
-        Power=6, Pellet=7, Slash=10, EagleTrace=12, CriticalCue=13, HeavySlash=14, Impact=20, AuraBlock=21, SavedByRoll=22 };
+        Power=6, Pellet=7, Slash=10, EagleTrace=12, CriticalCue=13, HeavySlash=14, ReloadOpen=15, ReloadClose=16, Impact=20, AuraBlock=21, SavedByRoll=22 };
     struct Visual
     {
         FVector Origin, End;
@@ -116,6 +126,23 @@ public:
     virtual void Logout(AController* Exiting) override;
     void BeginMatch(int Rule, int Bots, int Target, int Minutes, int Hero, int Arena = 0);
     int NextID = 0;
+};
+
+// Snapshots survive respawns, team changes and players leaving the server.
+USTRUCT()
+struct FRelayFrag
+{
+    GENERATED_BODY()
+    UPROPERTY() FString Killer;
+    UPROPERTY() FString Victim;
+    UPROPERTY() int32 KillerID=INDEX_NONE;
+    UPROPERTY() int32 VictimID=INDEX_NONE;
+    UPROPERTY() int32 KillerSide=0;
+    UPROPERTY() int32 VictimSide=0;
+    UPROPERTY() int32 Tool=Relay::FallKill;
+    UPROPERTY() bool Head=false;
+    UPROPERTY() bool Ultimate=false;
+    UPROPERTY() float At=0.f;
 };
 
 UCLASS()
@@ -149,15 +176,14 @@ public:
     UPROPERTY(Replicated) int32 Red = 0;
     UPROPERTY(Replicated) float Until = 0;
     UPROPERTY(Replicated) FString Banner;
-    UPROPERTY(Replicated) FString Feed;
-    UPROPERTY(Replicated) float FeedUntil = 0;
+    UPROPERTY(Replicated) TArray<FRelayFrag> Feed;
     UPROPERTY(Replicated) TArray<float> BackAt;
     UPROPERTY(Transient) TArray<TObjectPtr<USceneComponent>> Tokens;
     float Now() const { return GetServerWorldTimeSeconds(); }
     TArray<ARunner*> Roster(bool Copies = false) const;
     void NewRound();
     void Finish(ARunner* Winner, int Side, bool Draw);
-    void Frag(ARunner* Lost, ARunner* By);
+    void Frag(ARunner* Lost, ARunner* By, Relay::FAttack Attack, bool Head=false);
     void Respawn(ARunner* Runner);
     void CheckResult();
     void SetPhase(int Value, float Duration);
@@ -240,6 +266,7 @@ public:
     UPROPERTY(Transient) TObjectPtr<USceneComponent> Grip;
     UPROPERTY(Transient) TObjectPtr<USceneComponent> BladeGrip;
     UPROPERTY(Transient) TObjectPtr<USceneComponent> Hand;
+    UPROPERTY(Transient) TObjectPtr<USceneComponent> SupportArm;
     UPROPERTY(Transient) TObjectPtr<USceneComponent> Sidearm;
     UPROPERTY(Transient) TObjectPtr<UStaticMeshComponent> SideFlash;
     UPROPERTY(Transient) TObjectPtr<USceneComponent> Edge;
@@ -266,7 +293,8 @@ public:
     float BlockUntil=0, SaveUntil=0;
     FString Victim;
     UFUNCTION(Client, Unreliable) void ReportHit(int32 Amount, int32 Direction, const FString& Name, bool Head);
-    int SavedCells=0, SavedKit=0, SavedShards=0, SavedOrbs=0;
+    int SavedKit=0;
+    TArray<int32> SavedRounds;
     void OtherPower();
     UFUNCTION(Client, Reliable) void ResetControls();
     UPROPERTY(Transient) TArray<TObjectPtr<UStaticMeshComponent>> Plates;
@@ -291,9 +319,17 @@ public:
     UPROPERTY(Replicated) int32 Kit = Relay::Eagle;
     UPROPERTY(Replicated) float FocusAt = 0;
     float EagleSpread(float Clock) const { return FMath::Clamp((FocusAt-Clock)*Relay::BloomRecovery,0.f,Relay::MaxBloom); }
-    UPROPERTY(Replicated) int32 Cells = 0;
-    UPROPERTY(Replicated) int32 Shards = 0;
-    UPROPERTY(Replicated) int32 Orbs = 0;
+    UPROPERTY(Replicated) TArray<int32> Rounds;
+    UPROPERTY(Replicated) float ReloadEnd=0.f;
+    UPROPERTY(Transient) TObjectPtr<USceneComponent> Loader;
+    UPROPERTY(Transient) TObjectPtr<USceneComponent> ReloadClip;
+    float LastReloadProgress=0.f;
+    void ResetRounds();
+    void Equip(int Choice);
+    void StartReload();
+    void ReloadKey();
+    UFUNCTION(Server, Reliable) void Reload();
+    float ReloadProgress(float Clock) const;
     UPROPERTY(Replicated) int32 Charge = 0;
     UPROPERTY(Replicated) float SkillAt = 0;
     UPROPERTY(Replicated) float UltEnd = 0;
@@ -339,8 +375,8 @@ public:
     bool Active() const;
     bool Foe(const ARunner* Other) const;
     bool HeadOnLine(FVector Start, FVector End, double Radius = 0) const;
-    void Hit(int Power, ARunner* Source, bool Head=false, bool Pierce=false, Relay::DamageKind Kind=Relay::DamageKind::Other);
-    void Pop(FVector Center, ARunner* DirectHit=nullptr, bool JumpShot=false, bool HeadHit=false);
+    void Hit(int Power, ARunner* Source, bool Head=false, bool Pierce=false, Relay::DamageKind Kind=Relay::DamageKind::Other, Relay::FAttack Attack={});
+    void Pop(FVector Center, ARunner* DirectHit=nullptr, bool JumpShot=false, bool HeadHit=false, bool UltimateShot=false);
     UFUNCTION(NetMulticast, Unreliable) void SurfaceHit(FVector_NetQuantize10 Point, FVector_NetQuantizeNormal Normal, bool Blast);
     FRandomStream ShotRandom;
     void Shoot(bool Heavy=false);
@@ -389,6 +425,7 @@ public:
     virtual void BeginPlay() override;
     virtual void Tick(float Dt) override;
     bool JumpShot = false;
+    bool UltimateShot = false;
     FVector Flight = FVector::ZeroVector;
 };
 
@@ -405,6 +442,7 @@ private:
     void MenuPanel(ARelayPC* PC);
     void Scoreboard(ARelayState* S, ARunner* P);
     void PickupHint(ARelayState* S, ARunner* P, FVector2D Reticle);
+    void DrawFeed(const ARelayState* S, const ARunner* P);
     void Overlay(ARelayState* S, ARunner* P);
     UPROPERTY(Transient) TObjectPtr<UFont> Face;
     UPROPERTY(Transient) TObjectPtr<UTexture2D> Logo;

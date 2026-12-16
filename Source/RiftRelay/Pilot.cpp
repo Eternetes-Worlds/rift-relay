@@ -496,6 +496,7 @@ ARunner::ARunner(const FObjectInitializer& Init) :
     SetNetUpdateFrequency(60);
     bAlwaysRelevant = true;
     bUseControllerRotationYaw = true;
+    ResetRounds();
     GetCapsuleComponent()->InitCapsuleSize(40, 90);
     GetCapsuleComponent()->SetCollisionResponseToChannel(ECC_Visibility, ECR_Block);
     GetCapsuleComponent()->SetCollisionResponseToChannel(ECC_Pawn, ECR_Ignore);
@@ -563,9 +564,8 @@ void ARunner::GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& OutLifetimeP
     DOREPLIFETIME(ARunner, Wins);
     DOREPLIFETIME(ARunner, Kit);
     DOREPLIFETIME_CONDITION(ARunner, FocusAt, COND_OwnerOnly);
-    DOREPLIFETIME(ARunner, Cells);
-    DOREPLIFETIME(ARunner, Shards);
-    DOREPLIFETIME(ARunner, Orbs);
+    DOREPLIFETIME_CONDITION(ARunner, Rounds, COND_OwnerOnly);
+    DOREPLIFETIME(ARunner, ReloadEnd);
     DOREPLIFETIME(ARunner, Charge);
     DOREPLIFETIME(ARunner, SkillAt);
     DOREPLIFETIME(ARunner, UltEnd);
@@ -646,10 +646,12 @@ void ARunner::SetupPlayerInputComponent(UInputComponent* Input)
     Input->BindKey(EKeys::Three, IE_Pressed, this, &ARunner::Third);
     Input->BindKey(EKeys::MouseScrollUp, IE_Pressed, this, &ARunner::Cycle);
     Input->BindKey(EKeys::MouseScrollDown, IE_Pressed, this, &ARunner::Reverse);
-    Input->BindKey(EKeys::E, IE_Pressed, this, &ARunner::Skill);
+    Input->BindKey(EKeys::LeftShift, IE_Pressed, this, &ARunner::Skill);
+    Input->BindKey(EKeys::RightShift, IE_Pressed, this, &ARunner::Skill);
+    Input->BindKey(EKeys::R, IE_Pressed, this, &ARunner::ReloadKey);
     Input->BindKey(EKeys::Four, IE_Pressed, this, &ARunner::Fourth);
     Input->BindKey(EKeys::Five, IE_Pressed, this, &ARunner::Fifth);
-    Input->BindKey(EKeys::R, IE_Pressed, this, &ARunner::OtherPower);
+    Input->BindKey(EKeys::E, IE_Pressed, this, &ARunner::OtherPower);
     Input->BindKey(EKeys::Q, IE_Pressed, this, &ARunner::Ultimate);
 }
 
@@ -679,9 +681,52 @@ void ARunner::Second() { if (Active()) Select(Slots[1]); }
 void ARunner::Third() { if (Active()) Select(Slots[2]); }
 void ARunner::Fourth() { if (Active()) Select(Slots[3]); }
 void ARunner::Fifth() { if (Active()) Select(Slots[4]); }
+void ARunner::ResetRounds()
+{
+    ReloadEnd=0;
+    Rounds.Init(INDEX_NONE,SlotCount);
+    Rounds[Eagle]=Magazine[Eagle].Size;
+    Rounds[Blade]=0;
+}
+
 bool ARunner::Owns(int Choice) const
 {
-    return Choice==Blade || Choice==Eagle || (Choice==Pulse && Cells>0) || (Choice==Fan && Shards>0) || (Choice==Orb && Orbs>0);
+    return Rounds.IsValidIndex(Choice) && Rounds[Choice]>=0;
+}
+
+void ARunner::ReloadKey()
+{
+    if (Active()) Reload();
+}
+
+void ARunner::Reload_Implementation()
+{
+    if (Active()) StartReload();
+}
+
+void ARunner::StartReload()
+{
+    if (!HasAuthority() || HP<=0 || ReloadEnd>0 || Kit==Blade || !Owns(Kit) ||
+        Rounds[Kit]>=Magazine[Kit].Size) return;
+    QueuedOrbUntil=-1;
+    ReloadEnd=GetWorld()->GetGameState<ARelayState>()->Now()+Magazine[Kit].Seconds;
+    ForceNetUpdate();
+}
+
+float ARunner::ReloadProgress(float Clock) const
+{
+    if (ReloadEnd<=0 || Kit==Blade) return 0.f;
+    return FMath::Clamp(1.f-(ReloadEnd-Clock)/Magazine[Kit].Seconds,0.f,1.f);
+}
+
+// Switching or borrowing equipment cancels the animation without filling the old magazine.
+void ARunner::Equip(int Choice)
+{
+    Kit=Choice;
+    ReloadEnd=0;
+    QueuedOrbUntil=-1;
+    HeavyHeld=false;
+    if (Choice!=Blade && Rounds[Choice]==0) StartReload();
 }
 void ARunner::ScrollKit(int Direction)
 {
@@ -736,7 +781,7 @@ void ARunner::Trigger_Implementation(bool Down, bool Cancel, bool Heavy)
 void ARunner::Select_Implementation(int32 Choice)
 {
     if (!Active()) return;
-    if (Owns(Choice) && Kit!=Choice) { QueuedOrbUntil=-1; HeavyHeld=false; Kit=Choice; }
+    if (Owns(Choice) && Kit!=Choice) Equip(Choice);
 }
 
 void ARunner::ChooseHero_Implementation(int32 Choice)
@@ -754,10 +799,8 @@ void ARunner::ClearPower()
     {
         Hero=2;
         AuraUntil=0;
-        Kit=SavedKit;
-        Cells=SavedCells;
-        Shards=SavedShards;
-        Orbs=SavedOrbs;
+        Rounds=MoveTemp(SavedRounds);
+        Equip(SavedKit);
         SkillAt=AnchorUntil=0;
     }
     UltEnd=0;
@@ -814,14 +857,10 @@ void ARunner::Alternative_Implementation()
         if (!Mark) { NotifyPilot(4,0); return; }
         EndDuel();
         SavedKit=Kit;
-        SavedCells=Cells;
-        SavedShards=Shards;
-        SavedOrbs=Orbs;
+        SavedRounds=Rounds;
         Hero=Mark->Hero;
-        Kit=Mark->Kit;
-        Cells=Mark->Cells;
-        Shards=Mark->Shards;
-        Orbs=Mark->Orbs;
+        Rounds=Mark->Rounds;
+        Equip(Mark->Kit);
         SkillAt=AnchorUntil=0;
         PowerMode=2;
         UltEnd=Clock+7;
@@ -838,7 +877,7 @@ void ARunner::Alternative_Implementation()
             Sight.AddIgnoredActor(P);
             if (GetWorld()->LineTraceTestByChannel(Here,P->GetActorLocation(),ECC_Visibility,Sight)) continue;
             P->LaunchCharacter(Gap.GetSafeNormal2D()*1750+FVector(0,0,920),true,true);
-            P->Hit(45,this);
+            P->Hit(45,this,false,false,DamageKind::Other,{WaveKill,true});
         }
         LaunchCharacter(FVector(0,0,1320),false,true);
     }
@@ -870,10 +909,8 @@ void ARunner::Ability_Implementation(bool Ult)
             P->Side=Side;
             P->Hero=P->NextHero=Hero;
             P->Alias=Alias+TEXT(" / II");
-            P->Kit=Kit;
-            P->Cells=Cells;
-            P->Shards=Shards;
-            P->Orbs=Orbs;
+            P->Rounds=Rounds;
+            P->Equip(Kit);
             P->UltEnd=Clock+16;
             P->SpawnDefaultController();
             if (!P->GetController()) { P->RemoveCopy(); return; }
@@ -960,6 +997,12 @@ void ARunner::Tick(float Dt)
             return;
         }
         if (PowerMode && S->Now()>=UltEnd) ClearPower();
+        if (ReloadEnd>0 && S->Now()>=ReloadEnd)
+        {
+            if (HP>0 && Owns(Kit)) Rounds[Kit]=Magazine[Kit].Size;
+            ReloadEnd=0;
+            ForceNetUpdate();
+        }
     }
     if (!Active()) return;
     if (Kit==HintKit) HintKit=INDEX_NONE;
@@ -975,6 +1018,6 @@ void ARunner::Tick(float Dt)
     if (Bot) Think(Dt);
     if (!Replica) Pickup();
     const bool Tap=Kit==Orb && QueuedOrbUntil>=S->Now();
-    if ((Tap || (HeavyHeld && Kit==Blade) || (Firing && (Bot || Kit!=Eagle))) && S->Now() >= FireAt) Shoot(HeavyHeld);
-    if (GetActorLocation().Z < -400) { HP = 0; S->Frag(this, this); }
+    if (!ReloadEnd && (Tap || (HeavyHeld && Kit==Blade) || (Firing && (Bot || Kit!=Eagle))) && S->Now() >= FireAt) Shoot(HeavyHeld);
+    if (GetActorLocation().Z < -400) { HP = 0; S->Frag(this,this,{FallKill,false}); }
 }

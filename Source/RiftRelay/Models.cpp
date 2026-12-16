@@ -19,16 +19,31 @@ void ARunner::BuildModel()
     Hand = Joint(Eyes,FVector(37,16,-14));
     Sidearm=Joint(Eyes,FVector(35,12,-13));
     Edge = Joint(Eyes,FVector(34,17,-16));
+    SupportArm=Joint(Hand,{});
+    Loader=Joint(Eyes,{});
+    ReloadClip=Joint(Loader,{});
     const auto Shell = Ink(0xf3e7d4), Metal = Ink(0x1d2c49), Black = Ink(0x0d152c);
     const auto Gold = Ink(0xffac20), Light = Ink(0x58ffff)*3;
     const auto Zero = FRotator::ZeroRotator;
     auto Put = [&](USceneComponent* Parent,int Kind,FVector P,FVector Size,FLinearColor Color,FRotator R = FRotator::ZeroRotator,bool Glow=false)
     {
         auto* C = Shape(this,Parent,Kind,P,Size,Color,R,Glow);
-        if (Parent == Hand || Parent == Edge || Parent == Sidearm) { C->SetOnlyOwnerSee(true); C->SetCastShadow(false); }
+        if (Parent == Hand || Parent == Edge || Parent == Sidearm
+            || Parent==SupportArm || Parent==Loader || Parent==ReloadClip) { C->SetOnlyOwnerSee(true); C->SetCastShadow(false); }
         else C->SetOwnerNoSee(true);
         return C;
     };
+    // The magazine and support glove share a pivot at the top of the magazine.
+    Put(ReloadClip,0,{0,0,-6},{6,4.5,13},Metal);
+    Put(ReloadClip,0,{0,0,-1},{6.4,4.9,1.8},Gold);
+    Put(ReloadClip,0,{-3.1,0,-5},{.6,2,6},Light,Zero,true);
+    Put(ReloadClip,0,{0,0,-13},{7.4,5.8,2},Black);
+    Put(Loader,1,{-2,-3,-12},{12,10,12},Black);
+    for (int i=0;i<3;++i)
+        Put(Loader,1,{-4,0.,-8.-2.4*i},{3,8,2.7},Metal,FRotator(-5,12,0));
+    Put(Loader,1,{-10,-8,-22},{30,11,12},Metal,FRotator(46,27,0));
+    Put(Loader,2,{-5,-5,-16},{12,12,3},Gold,FRotator(-37,27,0));
+    Loader->SetVisibility(false,true);
     // Pressure suit, boots, helmet and illuminated faceplate.
     Put(Model,1,{0,0,9},{44,56,85},Metal);
     Plates.Add(Put(Model,1,{2,0,27},{47,67,50},Gold));
@@ -148,11 +163,11 @@ void ARunner::BuildModel()
     // Gloved hands stay with the camera. Weapon geometry is shared with the arena.
     Put(Hand,1,{-22,4,-11},{24,10,12},Metal,FRotator(23,-16,0));
     Put(Hand,1,{-12,0,-7},{12,10,10},Black);
-    Put(Hand,1,{-7,-10,-13},{28,11,12},Metal,FRotator(18,24,0));
-    Put(Hand,2,{2,-6,-10},{11,11,4},Gold,FRotator(68,23,0));
-    Put(Hand,1,{8,-3,-8},{14,10,10},Black);
+    Put(SupportArm,1,{-7,-10,-13},{28,11,12},Metal,FRotator(18,24,0));
+    Put(SupportArm,2,{2,-6,-10},{11,11,4},Gold,FRotator(68,23,0));
+    Put(SupportArm,1,{8,-3,-8},{14,10,10},Black);
     for (int j=0;j<4;++j)
-        Put(Hand,1,{4.8+j*2.4,-6,-5},{2.7,4,8},Metal,FRotator(-8,0,8));
+        Put(SupportArm,1,{4.8+j*2.4,-6,-5},{2.7,4,8},Metal,FRotator(-8,0,8));
     Flash=Put(Hand,1,{33,0,3},{16,7,7},Light,Zero,true);
     // Wrist, glove, fingers and a faceted blade share a pivot at the palm.
     Forearm=Put(Edge,1,{},{32,11,11},Metal);
@@ -317,7 +332,19 @@ void ARunner::Animate(float Dt)
         BladeGrip->SetRelativeRotation(FRotator(48-75*Dip+24*Wind-62*Cut+24*Pull-52*Strike,6+31*Wind-67*Cut-14*Strike,-38*Reach+64*Strike));
         BladeGrip->SetRelativeLocation(FVector(32+14*Reach-16*Pull+28*Strike,14-24*Cut-7*Strike,13+17*Wind-7*Cut+10*Strike));
     }
-    Grip->SetRelativeRotation(FRotator(-56*Dip-25*Fall+11*Kick,8*Dip,14*Dip));
+    // Animate from the authoritative end time so observers see the same phase.
+    const float Phase=Alive && LastKit==Kit ? ReloadProgress(S->Now()) : 0.f;
+    const float Tilt=FMath::SmoothStep(.04f,.28f,Phase)*(1-FMath::SmoothStep(.72f,.98f,Phase));
+    const float Seat=FMath::SmoothStep(.50f,.60f,Phase)*(1-FMath::SmoothStep(.61f,.72f,Phase));
+    const float Rack=FMath::SmoothStep(.72f,.78f,Phase)*(1-FMath::SmoothStep(.78f,.9f,Phase));
+    if (Phase>LastReloadProgress && Phase<1.f)
+    {
+        const bool Mine=IsLocallyControlled() && IsPlayerControlled();
+        if (LastReloadProgress<.16f && Phase>=.16f) Relay::Sound(GetWorld(),ReloadOpen,GetActorLocation(),Mine);
+        if (LastReloadProgress<.60f && Phase>=.60f) Relay::Sound(GetWorld(),ReloadClose,GetActorLocation(),Mine);
+    }
+    LastReloadProgress=Phase;
+    Grip->SetRelativeRotation(FRotator(-56*Dip-25*Fall+11*Kick+35*Tilt-8*Seat,8*Dip-27*Tilt,14*Dip+39*Tilt+9*Rack));
     float Run = FMath::Min(1.f,float(GetVelocity().Size2D()/RunSpeed));
     Step += Dt*Run*17;
     float Swing = FMath::Sin(Step)*Run;
@@ -357,8 +384,36 @@ void ARunner::Animate(float Dt)
     }
     if (Local)
     {
+        // Move the supporting arm out of view before showing the magazine pose.
+        const float ReachDown=FMath::SmoothStep(.04f,.23f,Phase)*(1-FMath::SmoothStep(.82f,.98f,Phase));
+        SupportArm->SetRelativeLocation(FVector(-6,-18,-38)*ReachDown);
         const float Recoil=Kick*Kick*(ShotKit==0 ? .64f : 1.3f);
         Hand->SetRelativeLocation(FVector(38-Recoil*4-5*Dip,16+.55*Swing+5*Dip,(LastKit==Orb ? -20. : -17.)+.65*FMath::Abs(Swing)-31*Dip));
         Hand->SetRelativeRotation(FRotator(3+Recoil*8-39*Dip,-10+12*Dip,-4+2*Swing+24*Dip));
+    }
+    const bool Inserting=FirstPerson && Phase>.25f && Phase<.82f;
+    if (Loader->IsVisible()!=Inserting) Loader->SetVisibility(Inserting,true);
+    if ((PistolOut || Local) && Phase>0)
+    {
+        auto* Held=PistolOut ? Sidearm.Get() : Hand.Get();
+        const float Cant=PistolOut ? 66.f : 34.f;
+        const float Lateral=LastKit==Orb ? 3.f : -1.f;
+        const FRotator Rotation=Held->GetRelativeRotation()+
+            FRotator(10*Tilt+3*Seat-10*Rack,-8*Tilt,Cant*Tilt+6*Seat);
+        const FVector Origin=Held->GetRelativeLocation()+FVector(5*Tilt-4*Rack,Lateral*Tilt,(PistolOut ? 6.f : 3.f)*Tilt+Seat);
+        Held->SetRelativeLocationAndRotation(Origin,Rotation);
+        if (Inserting)
+        {
+            // The new magazine stays in the weapon as the support hand withdraws.
+            if (ReloadClip->IsVisible()!=(Phase<.61f)) ReloadClip->SetVisibility(Phase<.61f,true);
+            const float Slide=FMath::SmoothStep(.25f,.60f,Phase);
+            const float Drop=FMath::SmoothStep(.63f,.82f,Phase);
+            const FVector Socket=PistolOut ? FVector(-4,0,-2) : FVector(4,0,1);
+            // Lift from the bottom of the frame, then travel sideways into the tilted model.
+            const float Raise=FMath::SmoothStep(.25f,.46f,Phase);
+            const FVector Offset=FVector(-3,-27,-6)*(1-Slide)+FVector(0,0,-29)*(1-Raise)+FVector(-6,-21,-32)*Drop;
+            Loader->SetRelativeLocationAndRotation(Origin+Rotation.RotateVector(Socket)+Offset,
+                Rotation+FRotator(12*(1-Slide),0,-20*(1-Slide)));
+        }
     }
 }
