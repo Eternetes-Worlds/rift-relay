@@ -15,6 +15,7 @@ class UMaterialInterface;
 class UAudioComponent;
 class UCameraComponent;
 class UInstancedStaticMeshComponent;
+class USoundWave;
 class UStaticMesh;
 class UStaticMeshComponent;
 
@@ -22,8 +23,11 @@ namespace Relay
 {
     enum Rule { DM, TDM, LMS, LTS };
     enum Phase { Lobby, Ready, Live, Break, Results };
-    enum Item { Med, Shield, Burst, Nova, Pad, Core, Rapid };
-    constexpr uint32 PickupColors[]={0x5effa6,0x32ccff,0xffcb3f,0xff522b,0x61fffd,0xe079ff,0x68afff};
+    enum Item { Med, Shield, Burst, Nova, Pad, Core, Rapid, Heart, Aegis };
+    constexpr int SuperCap=200;
+    constexpr float SuperDelay=60.f;
+    inline bool IsSuper(Item Kind) { return Kind==Heart || Kind==Aegis; }
+    constexpr uint32 PickupColors[]={0x5effa6,0x32ccff,0xffcb3f,0xff522b,0x61fffd,0xe079ff,0x68afff,0xff2045,0x21eaff};
     enum Kit { Pulse, Fan, Orb, Blade, Eagle };
     constexpr int Slots[] = {Blade, Eagle, Fan, Pulse, Orb};
     constexpr int SlotCount = UE_ARRAY_COUNT(Slots);
@@ -67,7 +71,7 @@ namespace Relay
     constexpr int Jackpot=1, Insurance=3;
     constexpr float AuraSeconds=4.f, AuraCooldown=10.f;
     constexpr float LightInterval=.34f, HeavyInterval=.78f;
-    enum class DamageKind : uint8 { Other, Shot };
+    enum class DamageKind : uint8 { Other, Shot, BladeStrike };
     inline bool AuraStops(float Draw) { return Draw<.30f; }
     // PowerMode 2 is reserved for Twin's borrowed kit.
     constexpr int AsherGuard=1, AsherSurge=3;
@@ -87,15 +91,15 @@ namespace Relay
         Item Kind;
         float Delay;
     };
-    const TArray<Spot>& Items();
+    const TArray<Spot>& Items(int Arena);
     const TArray<FVector>& Starts();
     inline const TCHAR* ArenaName(int Index)
     {
-        const TCHAR* Names[] = { TEXT("Гелиодром"), TEXT("Акведук"), TEXT("Палата приливов"), TEXT("Разлом"), TEXT("Бастион") };
+        const TCHAR* Names[] = { TEXT("Храм Сета"), TEXT("Акведук"), TEXT("Палата приливов"), TEXT("Разлом"), TEXT("Бастион") };
         return Names[FMath::Clamp(Index,0,4)];
     }
     enum EffectType { Tracer=0, Spread=1, Launch=2, Explosion=3, Shift=4, Elimination=5,
-        Power=6, Pellet=7, Slash=10, EagleTrace=12, CriticalCue=13, HeavySlash=14, ReloadOpen=15, ReloadClose=16, Impact=20, AuraBlock=21, SavedByRoll=22 };
+        Power=6, Pellet=7, Slash=10, EagleTrace=12, CriticalCue=13, HeavySlash=14, ReloadOpen=15, ReloadClose=16, Impact=20, AuraBlock=21, SavedByRoll=22, BladeContact=23 };
     struct Visual
     {
         FVector Origin, End;
@@ -155,7 +159,10 @@ public:
     virtual void Tick(float Dt) override;
     virtual void GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& Out) const override;
     UPROPERTY(ReplicatedUsing=Rebuild) int32 Arena = 0;
+    UPROPERTY(Transient) TMap<int32,TObjectPtr<USoundWave>> BattleClips;
+    void LoadBattleClips();
     UFUNCTION() void Rebuild();
+    void BuildTokens();
     UPROPERTY(Transient) TObjectPtr<AActor> Geometry;
     int Built = -1;
     void AddMark(FVector Point, FVector Normal, bool Blast);
@@ -212,6 +219,7 @@ public:
     void MouseMode();
     bool Menu() const;
     UPROPERTY(Transient) TObjectPtr<UAudioComponent> MenuTrack;
+    UPROPERTY(Transient) TObjectPtr<UAudioComponent> TempleTrack;
     bool ThirdPerson = false, MenuRequested = false, ConfirmExit = false;
     int Arena = 0, Hover = -1, LastStrafe = 0;
     float MouseX = -1, MouseY = -1, LastX = -1, LastY = -1;

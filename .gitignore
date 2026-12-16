@@ -17,3 +17,4 @@
 *.xcworkspace
 *.pdb
 .DS_Store
+__pycache__/

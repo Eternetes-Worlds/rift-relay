@@ -163,7 +163,7 @@ void ARelayHUD::MenuPanel(ARelayPC* PC)
     Label(PC->ConfirmExit?TEXT("ТОЧНО ВЫЙТИ?"):TEXT("ВЫЙТИ ИЗ ИГРЫ"),X+361,Y+648,19,White,.5f);
     Label(TEXT("F1 Меню    H Камера    G Герой    R Перезарядка    Ctrl Присед"),X+240,Y+702,16,Pale,.5f);
 
-    const TCHAR* Routes[]={TEXT("Площадки и боковые трамплины"),TEXT("Виадуки над нижними проходами"),
+    const TCHAR* Routes[]={TEXT("Сердце и щит     +100    /    60 с"),TEXT("Виадуки над нижними проходами"),
         TEXT("Колоннады и высокие балконы"),TEXT("Узкие мосты над пропастью"),TEXT("Два форта и обходные пандусы")};
     const TCHAR* Skill[]={TEXT("Рывок по направлению движения"),TEXT("Метка и возврат в течение 5 с"),TEXT("Шаг вбок или обмен с двойником"),
         TEXT("Дуэль • +15% урона друг другу"),TEXT("Аура • 30% шанс блока выстрела • 4 с")};
@@ -237,7 +237,7 @@ void ARelayHUD::PickupHint(ARelayState* S, ARunner* P, FVector2D Reticle)
     for (int i=0; i<S->Tokens.Num(); ++i)
     {
         const auto* Token=S->Tokens[i].Get();
-        if (!Token || !Token->IsVisible() || Items()[i].Kind==Core) continue;
+        if (!Token || !Token->IsVisible() || Items(S->Built)[i].Kind==Core) continue;
         const FVector Point=Token->GetComponentLocation();
         const double Distance=FVector::Dist(Eye,Point);
         if (Distance>2200. || Distance<1.) continue;
@@ -254,11 +254,12 @@ void ARelayHUD::PickupHint(ARelayState* S, ARunner* P, FVector2D Reticle)
     }
     if (Focus==INDEX_NONE) return;
     FVector2D Top;
-    const FVector Anchor=S->Tokens[Focus]->GetComponentLocation()+FVector(0,0,56);
+    const FVector Anchor=S->Tokens[Focus]->GetComponentLocation()+FVector(0,0,IsSuper(Items(S->Built)[Focus].Kind) ? 90 : 56);
     if (!PlayerOwner->ProjectWorldLocationToScreen(Anchor,Top,true)) return;
-    const Item Kind=Items()[Focus].Kind;
+    const Item Kind=Items(S->Built)[Focus].Kind;
     const TCHAR* Names[]={TEXT("ЗДОРОВЬЕ  +35"),TEXT("БРОНЯ  +50"),TEXT("[3]  PRISM"),
-        TEXT("[5]  NOVA"),TEXT(""),TEXT(""),TEXT("[4]  PULSE")};
+        TEXT("[5]  NOVA"),TEXT(""),TEXT(""),TEXT("[4]  PULSE"),
+        TEXT("ЗДОРОВЬЕ  +100"),TEXT("БРОНЯ  +100")};
     const float Left=At.X-80;
     const float Above=FMath::Min(Top.Y/ScaleUI-40.,Reticle.Y-72.);
     Box(Left,Above,160,32,Fade(Night,.92f));
@@ -408,8 +409,10 @@ void ARelayHUD::Overlay(ARelayState* S, ARunner* P)
     Label(Hero(P->Hero),48,H-109,17,Muted);
     Label(TEXT("+ ")+Number(P->HP),47,H-92,34,White);
     Label(TEXT("AP  ")+Number(P->Armor),276,H-86,24,Side(0),1);
-    Box(48,H-48,143,7,Deep); Box(48,H-48,1.43*P->HP,7,P->HP<35 ? Side(1) : Mint);
-    Box(196,H-48,80,7,Deep); Box(196,H-48,.80*P->Armor,7,Side(0));
+    Box(48,H-48,143,7,Deep); Box(48,H-48,1.43*FMath::Min(P->HP,100),7,P->HP<35 ? Side(1) : Mint);
+    Box(196,H-48,80,7,Deep); Box(196,H-48,.80*FMath::Min(P->Armor,100),7,Side(0));
+    if (P->HP>100) Box(48,H-38,1.43*(P->HP-100),4,Ink(PickupColors[Heart]));
+    if (P->Armor>100) Box(196,H-38,.80*(P->Armor-100),4,Ink(PickupColors[Aegis]));
     Box(W-320,H-117,290,87,Fade(Night,.94f));
     Label(KitName(P->Kit),W-305,H-106,P->Kit==Eagle ? 23 : 29,White);
     if (P->Kit==Blade)
@@ -600,6 +603,7 @@ void ARelayHUD::DrawHUD()
             {Rapid,{0,-265,0},TEXT("Pulse")}, {Burst,{-265,0,0},TEXT("Prism")},
             {Nova,{0,265,0},TEXT("Nova")}, {Med,{-260,0,0},TEXT("Med")},
             {Shield,{-260,0,0},TEXT("Shield")}, {Burst,{-880,0,0},TEXT("Distance")},
+            {Heart,{380,0,0},TEXT("Heart")}, {Aegis,{-380,0,0},TEXT("Aegis")},
             {Rapid,{0,-265,0},TEXT("ThirdPerson")}
         };
         static int Index=0;
@@ -609,7 +613,8 @@ void ARelayHUD::DrawHUD()
         const auto& View=Views[Index];
         if (!CaptureAt)
         {
-            const auto* SpotInfo=Items().FindByPredicate([&](const Spot& Point){ return Point.Kind==View.Kind; });
+            if (IsSuper(View.Kind) && S->Built!=0) { ++Index; return; }
+            const auto* SpotInfo=Items(S->Built).FindByPredicate([&](const Spot& Point){ return Point.Kind==View.Kind; });
             if (!SpotInfo) { FPlatformMisc::RequestExitWithStatus(false,1); return; }
             for (int ItemKit : {Pulse,Fan,Orb}) P->Rounds[ItemKit]=Magazine[ItemKit].Size;
             PC->ThirdPerson=Index==UE_ARRAY_COUNT(Views)-1;
@@ -925,7 +930,7 @@ void ARelayHUD::DrawHUD()
                 PC->ThirdPerson=false;
                 GetWorld()->GetAuthGameMode<ARelayMode>()->BeginMatch(TDM,5,50,5,0,0);
                 S->SetPhase(Live,300);
-                S->BackAt.Init(S->Now()+60,Items().Num());
+                S->BackAt.Init(S->Now()+60,Items(S->Built).Num());
                 PC->SetControlRotation(FRotator(0,14,0));
                 auto Pilots=S->Roster();
                 for (auto* Pilot : Pilots)

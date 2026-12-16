@@ -168,6 +168,33 @@ void ARelayPC::PlayerTick(float Delta)
         MenuTrack=nullptr;
         UE_LOG(LogTemp,Display,TEXT("RR MUSIC stop phase=%d"),S->Phase);
     }
+    const bool Temple=S->Arena==0 && S->Phase==Live;
+    if (Temple && !TempleTrack && GetWorld()->AllowAudioPlayback())
+    {
+        if (auto* Track=LoadObject<USoundWave>(nullptr,TEXT("/Game/Effects/RedHorizon.RedHorizon")))
+        {
+            TempleTrack=UGameplayStatics::CreateSound2D(this,Track,.17f);
+            if (TempleTrack)
+            {
+                TempleTrack->FadeIn(1.f);
+                UE_LOG(LogTemp,Display,TEXT("RR MUSIC temple start loop=%d"),int(Track->bLooping));
+            }
+        }
+    }
+    if (TempleTrack)
+    {
+        if (!Temple)
+        {
+            TempleTrack->Stop();
+            TempleTrack=nullptr;
+            UE_LOG(LogTemp,Display,TEXT("RR MUSIC temple stop phase=%d"),S->Phase);
+        }
+        else if (TempleTrack->bIsPaused!=Menu())
+        {
+            TempleTrack->SetPaused(Menu());
+            UE_LOG(LogTemp,Display,TEXT("RR MUSIC temple pause=%d"),int(Menu()));
+        }
+    }
     auto Press = [&](FKey K){ return WasInputKeyJustPressed(K); };
     if (MenuRequested || (HasAuthority() && S->Phase==Results && !bSetup && Press(EKeys::Enter)))
     {
@@ -587,10 +614,10 @@ void ARunner::CalcCamera(float Dt, FMinimalViewInfo& Out)
     const auto* PC = Cast<ARelayPC>(GetController());
     if (S->Phase == Lobby)
     {
-        const FVector Views[] = {{-2770,-1520,1210},{-2240,-1880,1530},{-2780,1170,1260},
+        const FVector Views[] = {{-3230,-2050,1740},{-2240,-1880,1530},{-2780,1170,1260},
             {-2520,-1430,2000},{-1730,-1910,1530}};
         Out.Location=Views[S->Arena];
-        Out.Rotation=(FVector(100,-810,S->Arena ? 75 : 410)-Out.Location).Rotation();
+        Out.Rotation=((S->Arena ? FVector(100,-810,75) : FVector(1200,-1830,1420))-Out.Location).Rotation();
         Out.FOV=82;
     }
     else if ((PC && PC->Menu()) || S->Phase == Results || HP <= 0)
@@ -885,7 +912,7 @@ void ARunner::Alternative_Implementation()
     {
         if (AnchorUntil>Clock) TeleportTo(Anchor,GetActorRotation());
         AnchorUntil=SkillAt=0;
-        Armor=100;
+        Armor=FMath::Max(Armor,100);
     }
     Charge=0;
     Effect(GetActorLocation(),GetActorLocation(),6);

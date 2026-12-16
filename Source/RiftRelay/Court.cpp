@@ -1,4 +1,5 @@
 #include "Relay.h"
+#include "CourtBuilder.h"
 #include "Engine/World.h"
 #include "Engine/StaticMesh.h"
 #include "Components/InstancedStaticMeshComponent.h"
@@ -21,7 +22,7 @@ const TArray<FVector>& Relay::Starts()
     return P;
 }
 
-const TArray<Spot>& Relay::Items()
+const TArray<Spot>& Relay::Items(int Arena)
 {
     static const TArray<Spot> Spots = {
         {{0,-690,0},Nova,11}, {{0,-1900,320},Shield,17}, {{0,1900,320},Shield,17},
@@ -33,50 +34,72 @@ const TArray<Spot>& Relay::Items()
         {{-1080,0,0},Med,10}, {{1080,0,0},Med,10}, {{-2710,730,0},Rapid,12}, {{2710,-730,0},Rapid,12},
         {{-2710,-730,0},Rapid,12}, {{2710,730,0},Rapid,12}, {{0,0,0},Core,20}
     };
-    return Spots;
+    // Keep the central charge last, including on the larger temple layout.
+    static const TArray<Spot> Temple=[] {
+        TArray<Spot> Result=Spots;
+        const Spot Center=Result.Pop();
+        for (int X : {-1,1})
+            for (int Y : {-1,1})
+            {
+                Result.Add({{X*3750.,Y*2450.,0},Med,11});
+                Result.Add({{X*1500.,Y*2950.,0},Shield,19});
+            }
+        Result.Add({{-4170,0,0},Heart,SuperDelay});
+        Result.Add({{4170,0,0},Aegis,SuperDelay});
+        Result.Add(Center);
+        return Result;
+    }();
+    return Arena==0 ? Temple : Spots;
 }
 
 UStaticMesh* Relay::MeshOf(int Kind)
 {
     const TCHAR* Paths[] = { TEXT("/Engine/BasicShapes/Cube.Cube"), TEXT("/Engine/BasicShapes/Sphere.Sphere"),
         TEXT("/Engine/BasicShapes/Cylinder.Cylinder"), TEXT("/Engine/BasicShapes/Cone.Cone"),
-        TEXT("/Engine/EngineSky/SM_SkySphere.SM_SkySphere") };
-    static TWeakObjectPtr<UStaticMesh> Cache[5];
+        TEXT("/Engine/EngineSky/SM_SkySphere.SM_SkySphere"),
+        TEXT("/Game/Effects/SM_SetCap.SM_SetCap"), TEXT("/Game/Effects/SM_SetPylon.SM_SetPylon") };
+    static TWeakObjectPtr<UStaticMesh> Cache[UE_ARRAY_COUNT(Paths)];
     if (!Cache[Kind].IsValid()) Cache[Kind]=LoadObject<UStaticMesh>(nullptr,Paths[Kind]);
     return Cache[Kind].Get();
 }
 
-namespace
+void FRelayCourt::Add(FVector P, FVector Size, uint32 RGB, bool Solid,
+    FRotator R, int Kind, bool Glow)
 {
-    struct FCourt
+    const bool Shadow=!Glow && RGB!=1 && (Solid || Size.Z>=18);
+    uint64 Key = (uint64(Shadow) << 40) | RGB | (uint64(Kind) << 32) | (uint64(Solid) << 38) | (uint64(Glow) << 39);
+    auto*& C = Batches.FindOrAdd(Key);
+    if (!C)
     {
-        AActor* Root;
-        TMap<uint64,UInstancedStaticMeshComponent*> Batches;
-        void Add(FVector P, FVector Size, uint32 RGB, bool Solid = false,
-            FRotator R = FRotator::ZeroRotator, int Kind = 0, bool Glow = false)
+        const FName BatchName(*FString::Printf(TEXT("Surface_%llu"), Key));
+        C = NewObject<UInstancedStaticMeshComponent>(Root,BatchName);
+        C->SetNetAddressable();
+        C->SetMobility(EComponentMobility::Static);
+        C->SetupAttachment(Root->GetRootComponent());
+        C->SetStaticMesh(MeshOf(Kind));
+        C->SetCanEverAffectNavigation(false);
+        C->SetCollisionObjectType(ECC_WorldStatic);
+        C->SetCollisionResponseToAllChannels(ECR_Block);
+        C->SetCollisionEnabled(Solid ? ECollisionEnabled::QueryAndPhysics : ECollisionEnabled::NoCollision);
+        C->SetCastShadow(Shadow);
+        if (RGB == 1) C->SetVisibility(false);
+        if (Temple && Kind==4)
+            C->SetMaterial(0,LoadObject<UMaterialInterface>(nullptr,TEXT("/Game/Effects/M_SetSky.M_SetSky")));
+        else if (Temple && !Glow && RGB!=1)
         {
-            const bool Shadow=!Glow && RGB!=1 && (Solid || Size.Z>=18);
-            uint64 Key = (uint64(Shadow) << 40) | RGB | (uint64(Kind) << 32) | (uint64(Solid) << 38) | (uint64(Glow) << 39);
-            auto*& C = Batches.FindOrAdd(Key);
-            if (!C)
+            static TWeakObjectPtr<UMaterialInterface> Rock;
+            if (!Rock.IsValid())
+                Rock=LoadObject<UMaterialInterface>(nullptr,TEXT("/Game/Effects/M_SetStone.M_SetStone"));
+            if (auto* Finish=UMaterialInstanceDynamic::Create(Rock.Get(),C))
             {
-                const FName BatchName(*FString::Printf(TEXT("Surface_%llu"), Key));
-                C = NewObject<UInstancedStaticMeshComponent>(Root,BatchName);
-                C->SetNetAddressable();
-                C->SetMobility(EComponentMobility::Static);
-                C->SetupAttachment(Root->GetRootComponent());
-                C->SetStaticMesh(MeshOf(Kind));
-                C->SetCanEverAffectNavigation(false);
-                C->SetCollisionObjectType(ECC_WorldStatic);
-                C->SetCollisionResponseToAllChannels(ECR_Block);
-                C->SetCollisionEnabled(Solid ? ECollisionEnabled::QueryAndPhysics : ECollisionEnabled::NoCollision);
-                C->SetCastShadow(Shadow);
-                if (RGB == 1) C->SetVisibility(false);
-                Tint(C,Ink(RGB) * (Glow ? 1.65f : 1.f),Glow);
+                Finish->SetVectorParameterValue(TEXT("Stone"),Ink(RGB));
+                C->SetMaterial(0,Finish);
             }
-            C->AddInstance(FTransform(R, P, Size/100));
+            else Tint(C,Ink(RGB));
         }
-    };
+        else Tint(C,Ink(RGB) * (Glow ? 1.65f : 1.f),Glow);
+    }
+    C->AddInstance(FTransform(R, P, Size/100));
 }
 
 void Relay::Tint(UStaticMeshComponent* Part, FLinearColor Color, bool Glow)
@@ -126,7 +149,7 @@ void Relay::BuildCourt(UWorld* World)
     Base->SetMobility(EComponentMobility::Static);
     Actor->SetRootComponent(Base);
     Base->RegisterComponent();
-    FCourt Court{ Actor, {} };
+    FRelayCourt Court{ Actor, Map==0, {} };
     constexpr uint32 Stone=0xeed5ad, InkBlue=0x203858, Dark=0x15233e;
     constexpr uint32 Gold=0xffac38, Teal=0x15828d, Hot=0xf05439;
     const auto Zero = FRotator::ZeroRotator;
@@ -177,7 +200,18 @@ void Relay::BuildCourt(UWorld* World)
         for (double Z : {32.,H-30}) Court.Add({X,Y,Z},{D+24,D+24,64},Trim,false,Zero,2);
         Court.Add({X,Y,H-82},{D+9,D+9,20},Accent,false,Zero,2,true);
     };
-    if (Map==3)
+    if (!Map)
+    {
+        Court.BuildTemple();
+        for (int s : {-1,1})
+            for (int v : {-1,1})
+            {
+                Palm({s*4990.,v*2320.,190.},1090.+v*s*123.,v*118.);
+                Palm({s*2160.,v*3620.,180.},1030.+v*s*80.,s*123.);
+                Palm({s*3830.,v*4120.,260.},1330.+v*s*70.,v*82.);
+            }
+    }
+    else if (Map==3)
     {
         // Four deep wells around the central crossing. Bright lips mark falls.
         for (int s : {-1,1})
@@ -204,7 +238,7 @@ void Relay::BuildCourt(UWorld* World)
         Court.Add({0,0,-80},{6600,5200,160},Floors[Map],true);
         for (int i=-6; i<=6; ++i)
             for (int j=-5; j<=5; ++j)
-                Court.Add({500.*i,460.*j,0},{494,455,3.0},Map ? (i+j)%2 ? Floors[Map]+0x111111 : Floors[Map]+0x1c1c1c : (i+j)%2 ? 0xdeb990 : 0xe7c299);
+                Court.Add({500.*i,460.*j,0},{494,455,3.0},(i+j)%2 ? Floors[Map]+0x111111 : Floors[Map]+0x1c1c1c);
     }
     for (int s : {-1,1})
     {
@@ -256,39 +290,40 @@ void Relay::BuildCourt(UWorld* World)
     for (int s : {-1,1})
     {
         uint32 Team = s < 0 ? Teal : Hot;
-        Court.Add({s*3340.,0,395},{180,5420,790},Sand,true);
-        Court.Add({0,s*2630.,370},{6720,200,740},Sand,true);
-        Court.Add({s*3340.,0,811},{230,5420,52},Trim);
-        Court.Add({0,s*2630.,756},{6700,240,40},Trim);
-        Court.Add({s*3240.,0,95},{32,5160,190},InkBlue);
-        Court.Add({0,s*2520.,80},{6520,32,160},InkBlue);
-        Court.Add({s*3240.,0,634},{40,5250,72},Team);
-        Court.Add({0,s*2520.,585},{6500,40,52},Team);
-        // Invisible outer boundary above parapets.
-        Court.Add({s*3520.,0,1250},{320,5700,3200},1,true);
-        Court.Add({0,s*2810.,1250},{7040,340,3200},1,true);
-        for (int j=-3;j<=3;++j)
+        if (Map)
         {
-            double Y = j*766.;
-            Court.Add({s*3170.,Y,445},{190,156,890},Stone,true);
-            Court.Add({s*3170.,Y,867},{230,224,112},Trim);
-            Court.Add({s*3170.,Y,86},{220,205,172},Dark);
-            if (j==3) continue;
-            Court.Add({s*3240.,Y+383,412},{55,520,380},Dark);
-            Court.Add({s*3205.,Y+383,386},{30,454,320},Team);
-            for (int k=-1;k<=1;++k)
-                Court.Add({s*3180.,Y+383+k*108,386},{20,26,202},Gold,false,FRotator(0,0,s*24));
-        }
-        for (int v : {-1,1})
-        {
-            if (!Map) Palm({s*3570.,v*1590.,300.},850.+v*s*123.,v*118.);
-            if (!Map) Palm({s*2110.,v*3030.,480.},680.+v*s*80.,s*123.);
-            const double Y = v * 1160.;
-            Court.Add({s*3172.,Y,821},{52,60,862},InkBlue);
-            Court.Add({s*3172.,Y,1264},{87,94,105},Gold,false,Zero,1);
-            Court.Add({s*3165.,Y+v*173.,1167},{19,304,127},Team);
-            Court.Add({s*3163.,Y+v*305.,1167},{22,32,126},Gold);
-            Court.Add({s*3165.,Y+v*386.,1149},{18,122,91},Team,false,FRotator(0,0,v*18));
+            Court.Add({s*3340.,0,395},{180,5420,790},Sand,true);
+            Court.Add({0,s*2630.,370},{6720,200,740},Sand,true);
+            Court.Add({s*3340.,0,811},{230,5420,52},Trim);
+            Court.Add({0,s*2630.,756},{6700,240,40},Trim);
+            Court.Add({s*3240.,0,95},{32,5160,190},InkBlue);
+            Court.Add({0,s*2520.,80},{6520,32,160},InkBlue);
+            Court.Add({s*3240.,0,634},{40,5250,72},Team);
+            Court.Add({0,s*2520.,585},{6500,40,52},Team);
+            // Invisible outer boundary above parapets.
+            Court.Add({s*3520.,0,1250},{320,5700,3200},1,true);
+            Court.Add({0,s*2810.,1250},{7040,340,3200},1,true);
+            for (int j=-3;j<=3;++j)
+            {
+                double Y = j*766.;
+                Court.Add({s*3170.,Y,445},{190,156,890},Stone,true);
+                Court.Add({s*3170.,Y,867},{230,224,112},Trim);
+                Court.Add({s*3170.,Y,86},{220,205,172},Dark);
+                if (j==3) continue;
+                Court.Add({s*3240.,Y+383,412},{55,520,380},Dark);
+                Court.Add({s*3205.,Y+383,386},{30,454,320},Team);
+                for (int k=-1;k<=1;++k)
+                    Court.Add({s*3180.,Y+383+k*108,386},{20,26,202},Gold,false,FRotator(0,0,s*24));
+            }
+            for (int v : {-1,1})
+            {
+                const double Y = v * 1160.;
+                Court.Add({s*3172.,Y,821},{52,60,862},InkBlue);
+                Court.Add({s*3172.,Y,1264},{87,94,105},Gold,false,Zero,1);
+                Court.Add({s*3165.,Y+v*173.,1167},{19,304,127},Team);
+                Court.Add({s*3163.,Y+v*305.,1167},{22,32,126},Gold);
+                Court.Add({s*3165.,Y+v*386.,1149},{18,122,91},Team,false,FRotator(0,0,v*18));
+            }
         }
         // Raised gallery and two walkable ramps, with two paths under the solar hoops.
         Court.Add({0,s*2040.,144},{1520,1000,288},InkBlue,true);
@@ -333,7 +368,7 @@ void Relay::BuildCourt(UWorld* World)
             Court.Add({t*606.,s*2310.,1195},{190,240,126},Gold);
             Court.Add({t*606.,s*2208.,907},{104,21,532},Team);
         }
-        for (int j=-3;j<=3;++j)
+        if (Map) for (int j=-3;j<=3;++j)
         {
             Court.Add({j*965.,s*2500.,436},{175,162,872},Stone,true);
             Court.Add({j*965.,s*2500.,862},{218,192,85},Trim);
@@ -341,6 +376,7 @@ void Relay::BuildCourt(UWorld* World)
         Court.Add({0,s*2310.,1265},{1460,242,104},InkBlue);
         Court.Add({0,s*2310.,1326},{1560,255,42},Gold);
         Court.Add({0,s*2310.,1175},{880,53,102},Team);
+        if (!Map) continue;
         // Backdrops are outside the collision volume.
         for(int i=-2; i<=2; ++i)
         {
@@ -358,12 +394,7 @@ void Relay::BuildCourt(UWorld* World)
         const double A = j*10.;
         auto Rot = FRotator(0,A,0);
         Court.Add(Rot.RotateVector(FVector(540,0,3)),{27,86,4},j%3 ? InkBlue : Gold,false,Rot);
-        double R = FMath::DegreesToRadians(A);
-        if (!Map) for (int k : {-1,1})
-        {
-            double Size = k < 0 ? 535. : 452.;
-            Court.Add({0,Size*FMath::Cos(R),1300+Size*FMath::Sin(R)},{86,Size*.161, k<0?62.:23.},k<0?InkBlue:Gold,false,FRotator(0,0,-A),0,k>0);
-        }
+        if (!Map) continue;
         auto Peak = Rot.RotateVector(FVector(7300+(j%4)*420,0,0));
         auto H = double(1550 + (j*5347)%2040);
         Court.Add(Peak+FVector(0,0,H*.26),{2050,2290,H},j%2 ? 0xb56653 : 0xda8058,false,Rot,2);
@@ -378,19 +409,9 @@ void Relay::BuildCourt(UWorld* World)
                 Court.Add(Cloud+Rot.RotateVector(FVector(0,k*730,0)),{1070,1900,930.-FMath::Abs(k)*308},0xfff8e6,false,Rot,1,true);
         }
     }
-    if (!Map)
+    for (auto Spot : Items(Map))
     {
-        Court.Add({0,0,1300},{255,255,255},Gold,false,FRotator(45,34,0),0,true);
-        Court.Add({0,0,1300},{205,205,205},0xffe6ab,false,FRotator(-45,34,0),0,true);
-        for (int i=0; i<12; ++i)
-        {
-            const double A = PI*i/6;
-            Court.Add({0,381*FMath::Cos(A),1300+381*FMath::Sin(A)},{34,93,33},Trim,false,FRotator(0,0,-30*i));
-        }
-    }
-    for (auto Spot : Items())
-    {
-        const double D = Spot.Kind == Pad ? 234 : 136;
+        const double D = Spot.Kind == Pad ? 234 : IsSuper(Spot.Kind) ? 212 : 136;
         Court.Add(Spot.Floor+FVector(0,0,5),{D,D,10},Dark,false,Zero,2);
         Court.Add(Spot.Floor+FVector(0,0,11),{D*.85,D*.85,4},PickupColors[Spot.Kind],false,Zero,2,true);
         Court.Add(Spot.Floor+FVector(0,0,14),{D*.67,D*.67,3},Teal,false,Zero,2);
@@ -436,9 +457,11 @@ void ARelayState::Rebuild()
         Geometry->Rename(nullptr,nullptr,REN_DontCreateRedirectors|REN_NonTransactional);
         Geometry->Destroy();
     }
+    Tokens.Reset();
     BuildCourt(GetWorld());
     Built=Arena;
     UE_LOG(LogTemp,Display,TEXT("RR arena=%d"),Built);
+    BuildTokens();
 }
 
 void ARelayState::BeginPlay()
@@ -446,23 +469,31 @@ void ARelayState::BeginPlay()
     Super::BeginPlay();
     SetActorHiddenInGame(false);
     Rebuild();
-    if (GetWorld()->AllowAudioPlayback()) WarmAudio();
+    if (GetWorld()->AllowAudioPlayback() && GetNetMode()!=NM_DedicatedServer)
+    {
+        WarmAudio();
+        LoadBattleClips();
+    }
     if (GetNetMode()!=NM_DedicatedServer)
         ImpactMaterial=LoadObject<UMaterialInterface>(nullptr,TEXT("/Game/Effects/M_RelayImpact.M_RelayImpact"));
-    if (HasAuthority()) BackAt.Init(0,Items().Num());
+}
+
+void ARelayState::BuildTokens()
+{
+    if (HasAuthority()) BackAt.Init(0,Items(Built).Num());
     if (GetNetMode() == NM_DedicatedServer) return;
-    for (const auto& Spot : Items())
+    for (const auto& Spot : Items(Built))
     {
         if (Spot.Kind == Pad) { Tokens.Add(nullptr); continue; }
-        auto* Token = NewObject<USceneComponent>(this);
+        auto* Token = NewObject<USceneComponent>(Geometry.Get());
         Token->RegisterComponent();
         Tokens.Add(Token);
         const auto White = Ink(0xfff9d9)*2;
         if (Spot.Kind==Core)
         {
-            Shape(this,Token,0,{},FVector(64),Ink(0xd141ff)*3,FRotator(45,0,45),true);
+            Shape(Geometry.Get(),Token,0,{},FVector(64),Ink(0xd141ff)*3,FRotator(45,0,45),true);
             for (int i : {-1,1})
-                Shape(this,Token,0,{0,i*49.,0},{14,14,104},White,FRotator(0,0,i*25),true);
+                Shape(Geometry.Get(),Token,0,{0,i*49.,0},{14,14,104},White,FRotator(0,0,i*25),true);
         }
         else BuildPickup(Token,Spot.Kind);
     }
