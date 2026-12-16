@@ -64,6 +64,8 @@ namespace Relay
         return Names[FMath::Clamp(Id, 0, 3)];
     }
     constexpr int Asher=3, RollHero=4, HeroCount=5;
+    inline constexpr const TCHAR* ChampionAssets[] = {TEXT("Kite"),TEXT("Echo"),TEXT("Twin"),TEXT("Asher"),TEXT("Roll")};
+    static_assert(UE_ARRAY_COUNT(ChampionAssets)==HeroCount);
     constexpr int Jackpot=1, Insurance=3;
     constexpr float AuraSeconds=4.f, AuraCooldown=10.f;
     constexpr float LightInterval=.34f, HeavyInterval=.78f;
@@ -297,15 +299,9 @@ public:
     TArray<int32> SavedRounds;
     void OtherPower();
     UFUNCTION(Client, Reliable) void ResetControls();
-    UPROPERTY(Transient) TArray<TObjectPtr<UStaticMeshComponent>> Plates;
+    UPROPERTY(Transient) TObjectPtr<class UChampionBody> Body;
     UPROPERTY(Transient) TArray<TObjectPtr<USceneComponent>> WeaponModels;
-    UPROPERTY(Transient) TArray<TObjectPtr<UStaticMeshComponent>> Crest;
-    UPROPERTY(Transient) TObjectPtr<USceneComponent> AsherSuit;
-    UPROPERTY(Transient) TObjectPtr<USceneComponent> RollSuit;
     UPROPERTY(Transient) TObjectPtr<USceneComponent> AuraRing;
-    UPROPERTY(Transient) TArray<TObjectPtr<USceneComponent>> Legs;
-    UPROPERTY(Transient) TArray<TObjectPtr<USceneComponent>> Knees;
-    UPROPERTY(Transient) TArray<TObjectPtr<USceneComponent>> Boots;
     UPROPERTY(Replicated) int32 ID = -1;
     UPROPERTY(Replicated) FString Alias;
     UPROPERTY(Replicated) int32 Side = 0;
@@ -448,5 +444,8 @@ private:
     UPROPERTY(Transient) TObjectPtr<UTexture2D> Logo;
     UPROPERTY(Transient) TObjectPtr<UTexture2D> DamageMask;
     UPROPERTY(Transient) TArray<TObjectPtr<UTexture2D>> ArenaPhotos;
+    UPROPERTY(Transient) TObjectPtr<UTexture2D> Stage;
+    UPROPERTY(Transient) TObjectPtr<UTexture2D> Halo;
+    UPROPERTY(Transient) TArray<TObjectPtr<UTexture2D>> Portraits;
     float ScaleUI = 1, WUI = 0, HUI = 0;
 };

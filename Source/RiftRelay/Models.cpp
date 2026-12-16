@@ -1,4 +1,5 @@
 #include "Relay.h"
+#include "ChampionBody.h"
 #include "Camera/CameraComponent.h"
 #include "Components/StaticMeshComponent.h"
 #include "Engine/World.h"
@@ -44,25 +45,10 @@ void ARunner::BuildModel()
     Put(Loader,1,{-10,-8,-22},{30,11,12},Metal,FRotator(46,27,0));
     Put(Loader,2,{-5,-5,-16},{12,12,3},Gold,FRotator(-37,27,0));
     Loader->SetVisibility(false,true);
-    // Pressure suit, boots, helmet and illuminated faceplate.
-    Put(Model,1,{0,0,9},{44,56,85},Metal);
-    Plates.Add(Put(Model,1,{2,0,27},{47,67,50},Gold));
-    Put(Model,1,{0,0,61},{51,55,54},Shell);
-    Put(Model,1,{11,0,62},{41,51,31},Black);
-    Put(Model,1,{19,0,64},{27,45,9},Light,Zero,true);
-    Plates.Add(Put(Model,0,{-21,0,27},{17,41,58},Gold,FRotator(8,0,0)));
-    Put(Model,0,{-38,0,27},{7,36,31},Black,FRotator(8,0,0));
-    Put(Model,0,{-42,0,27},{2,25,22},Metal,FRotator(8,0,0));
-    Put(Model,0,{-44,0,27},{3,8,21},Light,FRotator(8,0,26),true);
-    Put(Model,1,{-5,0,59},{48,57,27},Metal);
-    Put(Model,0,{-28,0,60},{4,20,5},Light,Zero,true);
-    for (int Sign : {-1,1})
-    {
-        Put(Model,0,{-21,Sign*29.,31},{7,11,21},Metal,FRotator(0,0,-Sign*14));
-        Put(Model,0,{-25,Sign*29.,35},{4,8,3},Light,Zero,true);
-        Put(Model,0,{-32,Sign*17.,5},{11,12,16},Black);
-        Put(Model,0,{-38,Sign*17.,5},{4,9,4},Gold);
-    }
+    Body=NewObject<UChampionBody>(this);
+    Body->SetupAttachment(Model);
+    Body->Initialize();
+    Body->RegisterComponent();
     Grip=Joint(Model,FVector(18,10,20));
     WeaponModels.SetNum(SlotCount);
     auto* Pistol=Joint(Grip,{});
@@ -79,41 +65,7 @@ void ARunner::BuildModel()
     Put(BladeGrip,0,{31,0,3},{32,3,8},Shell);
     Put(BladeGrip,0,{32,0,7},{35,4,2},Light,Zero,true);
     Put(BladeGrip,3,{50,0,3},{9,3,11},Shell,FRotator(-90,0,0));
-    for (int Sign : {-1,1})
-    {
-        auto* Hip = Joint(Model,FVector(0,Sign*14,-12));
-        Legs.Add(Hip);
-        Put(Hip,1,{0,0,-18},{25,23,48},Black);
-        auto* Knee=Joint(Hip,FVector(0,0,-34));
-        Knees.Add(Knee);
-        Put(Knee,1,{-3,0,-16},{23,20,47},Shell,FRotator(-9,0,0));
-        auto* Boot=Joint(Knee,FVector(0,0,-35));
-        Boots.Add(Boot);
-        Put(Boot,0,{3,0,0},{35,21,15},Metal);
-        Plates.Add(Put(Model,1,{1,Sign*30.,31},{30,26,34},Gold));
-        Put(Model,1,{18,Sign*25.,17},{43,21,22},Metal,FRotator(-22,Sign*-18,0));
-        Put(Model,1,{32,Sign*15.,12},{22,18,18},Black);
-        Crest.Add(Put(Model,0,{-23,Sign*30.,47},{11,10,57},Gold,FRotator(-22,0,-Sign*30)));
-        Crest.Add(Put(Model,2,{0,Sign*29.,61},{29,29,6},Light,FRotator(0,0,90),true));
-        Crest.Add(Put(Model,0,{-12,Sign*23.,74},{11,7,32},Light,FRotator(-35,0,0),true));
-        Plates.Add(Put(Model,2,{0,Sign*26.,61},{22,22,10},Gold,FRotator(0,0,90)));
-    }
-    // Asher's split obsidian mantle and ember inlays echo the mirrored stances.
-    AsherSuit=Joint(Model,{});
-    // Roll's signature five-pip backpack and rotating halo.
-    RollSuit=Joint(Model,{});
-    const auto Jade=Ink(0x10ac88), Lime=Ink(0xafff47)*2.5;
-    Put(RollSuit,0,{-39,0,26},{18,50,50},Metal,FRotator(0,0,45));
-    Put(RollSuit,0,{-49,0,26},{4,44,44},Jade,FRotator(0,0,45));
-    Put(RollSuit,1,{-52,0,26},{3,8,8},Lime,Zero,true);
-    for (double Sign : {-1.,1.})
-    {
-        Put(RollSuit,1,{-52,Sign*17,26},{3,8,8},Lime,Zero,true);
-        Put(RollSuit,1,{-52,0,26+Sign*17},{3,8,8},Lime,Zero,true);
-        Put(RollSuit,0,{-1,Sign*32,47},{32,29,13},Jade,FRotator(0,0,-Sign*16));
-        Put(RollSuit,0,{3,Sign*32,53},{21,18,4},Lime,FRotator(0,0,-Sign*16),true);
-        Put(RollSuit,2,{0,Sign*28,64},{26,26,10},Jade,FRotator(0,0,90));
-    }
+    const auto Lime=Ink(0xafff47)*2.5;
     AuraRing=Joint(Model,{});
     for (int i=0;i<12;++i)
     {
@@ -121,20 +73,6 @@ void ARunner::BuildModel()
         const auto Radial=Facing.Vector()*68.;
         Put(AuraRing,0,Radial,{2,25,2.4},Lime,Facing,true);
         if (!(i%2)) Put(AuraRing,0,Radial+FVector(0,0,10),{2,8,8},Light,FRotator(0,i*30.,45),true);
-    }
-    const auto Ember=Ink(0xff541b)*2.6f;
-    Put(AsherSuit,0,{-28,0,65},{8,29,37},Black,FRotator(12,0,0));
-    Put(AsherSuit,0,{-33,0,65},{3,13,13},Ember,FRotator(0,0,45),true);
-    Put(AsherSuit,0,{0,0,88},{33,12,9},Metal);
-    for (int Sign : {-1,1})
-    {
-        Put(AsherSuit,0,{-5,Sign*23.,75},{30,10,26},Black,FRotator(-16,0,Sign*17));
-        Put(AsherSuit,0,{-10,Sign*28.,84},{17,7,32},Metal,FRotator(-23,0,Sign*20));
-        Put(AsherSuit,0,{-10,Sign*32.,85},{6,4,27},Ember,FRotator(-23,0,Sign*20),true);
-        Put(AsherSuit,0,{0,Sign*34.,42},{38,20,14},Black,FRotator(0,0,Sign*22));
-        Put(AsherSuit,0,{0,Sign*44.,39},{30,4,5},Ember,FRotator(0,0,Sign*22),true);
-        Put(AsherSuit,0,{-33,Sign*21.,22},{12,15,58},Metal,FRotator(-16,0,Sign*24));
-        Put(AsherSuit,0,{-40,Sign*21.,22},{3,5,47},Ember,FRotator(-16,0,Sign*24),true);
     }
     // The starter has its own short, one-handed silhouette and a luminous split crest.
     const auto Alloy=Ink(0x9caec2), Trim=Ink(0xff912e);
@@ -193,7 +131,7 @@ void ARunner::SetPerspective(bool Visible)
     TArray<USceneComponent*> Parts;
     Model->GetChildrenComponents(true,Parts);
     for (auto* C : Parts)
-        if (auto* MeshPart=Cast<UStaticMeshComponent>(C)) MeshPart->SetOwnerNoSee(!Visible);
+        if (auto* MeshPart=Cast<UMeshComponent>(C)) MeshPart->SetOwnerNoSee(!Visible);
 }
 
 void ARunner::Animate(float Dt)
@@ -287,7 +225,6 @@ void ARunner::Animate(float Dt)
     const int Paint = (int(Blocked)<<11) + (Fortune<<9) + (Mode<<6) + (Teams(S->Rule) ? Side : 1) + Hero*2 + (Ult ? 16 : 0) + (Struck ? 32 : 0);
     if (Show)
     {
-        if (RollSuit->IsVisible()!=(Hero==RollHero)) RollSuit->SetVisibility(Hero==RollHero,true);
         const bool Aura=Hero==RollHero && Alive && S->Now()<AuraUntil;
         if (AuraRing->IsVisible()!=Aura) AuraRing->SetVisibility(Aura,true);
         if (Aura)
@@ -296,17 +233,13 @@ void ARunner::Animate(float Dt)
             AuraRing->SetRelativeTransform(FTransform(FRotator(9,T*112,0),
                 FVector(0,0,12+24*FMath::Sin(T*3)),FVector(Blocked?1.18:1.)));
         }
-        if (AsherSuit->IsVisible()!=(Hero==Asher)) AsherSuit->SetVisibility(Hero==Asher,true);
-        for (int i=0; i<Crest.Num(); ++i)
-            if (Crest[i]->IsVisible() != (Hero == i%3)) Crest[i]->SetVisibility(Hero == i%3);
     }
     if (LastPaint != Paint)
     {
         const auto Color = Struck ? FLinearColor::White*6 : Replica ? Ink(0xb467ff)*3 :
             Blocked ? Ink(0xc5ff88)*5 : Fortune==Insurance ? Ink(0x3cffe2)*2 : Fortune==Jackpot ? Ink(0xff47ad)*2 :
             Mode==AsherGuard ? Ink(0x54ecff)*2 : Mode==AsherSurge ? Ink(0xff6116)*2 : Ult ? Ink(0xffda19)*2 : (Teams(S->Rule) || !IsPlayerControlled() || !IsLocallyControlled() ? Relay::Side(Paint%2) : Ink(0x169f9b));
-        for (auto C : Plates) Tint(C,Color,true);
-        Plates[1]->SetRelativeScale3D(Hero == 0 ? FVector(.17,.41,.58) : FVector(.32,.54,.35));
+        Body->Dress(Hero,Color);
         LastPaint = Paint;
     }
     if (!Show) return;
@@ -348,14 +281,7 @@ void ARunner::Animate(float Dt)
     float Run = FMath::Min(1.f,float(GetVelocity().Size2D()/RunSpeed));
     Step += Dt*Run*17;
     float Swing = FMath::Sin(Step)*Run;
-    for (int i=0;i<Legs.Num();++i)
-    {
-        const double Stride=(i?1:-1)*(Swing*36+Fall*17);
-        const double Hip=bIsCrouched ? 80.+Stride*.35 : Stride;
-        Legs[i]->SetRelativeRotation(FRotator(Hip,0,0));
-        Knees[i]->SetRelativeRotation(FRotator(bIsCrouched ? -160. : 0.,0,0));
-        Boots[i]->SetRelativeRotation(FRotator(bIsCrouched ? 160.-Hip : 0.,0,0));
-    }
+    if (!FirstPerson) Body->Pose(*this,Run,Step,Tilt,Kick);
     Kick = FMath::Max(0.f,Kick - Dt*7.5f);
     if (PistolOut)
     {

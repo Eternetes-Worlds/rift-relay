@@ -74,6 +74,26 @@ namespace
         if (Mask) Mask->UpdateResource();
         return Mask;
     }
+    UTexture2D* MakeStage(bool Soft)
+    {
+        constexpr int W=600,H=128;
+        TArray<FColor> Pixels;
+        Pixels.SetNumUninitialized(W*H);
+        for (int y=0;y<H;++y)
+            for (int x=0;x<W;++x)
+            {
+                const float R=FMath::Sqrt(FMath::Square((x+.5f)*2/W-1)+FMath::Square((y+.5f)*2/H-1));
+                const float Ring=1-FMath::SmoothStep(.002f,.021f,FMath::Abs(R-.77f));
+                const float Rim=1-FMath::SmoothStep(.001f,.014f,FMath::Abs(R-.91f));
+                const float A=.34f*(1-FMath::SmoothStep(.4f,1.f,R))+.6f*Ring+.25f*Rim;
+                const float SoftEdge=FMath::Square(1-FMath::SmoothStep(.05f,1.f,R));
+                Pixels[y*W+x]=FColor(255,255,255,uint8(255*(Soft ? SoftEdge : A)));
+            }
+        auto* Stage=UTexture2D::CreateTransient(W,H,PF_B8G8R8A8,NAME_None,
+            TConstArrayView64<uint8>(reinterpret_cast<const uint8*>(Pixels.GetData()),Pixels.Num()*sizeof(FColor)));
+        if (Stage) Stage->UpdateResource();
+        return Stage;
+    }
     FString Number(int Value) { return FString::FromInt(Value); }
 }
 
@@ -104,6 +124,14 @@ void ARelayHUD::BeginPlay()
     if (!FApp::CanEverRender()) return;
     // Decode once during loading so opening the setup screen mid-match stays responsive.
     if (FApp::CanEverRender()) DamageMask=MakeDamageMask();
+    Stage=MakeStage(false);
+    Halo=MakeStage(true);
+    for (const TCHAR* Name : ChampionAssets)
+    {
+        const auto Path=FPaths::ProjectContentDir()/FString::Printf(TEXT("UI/%s.png"),Name);
+        Portraits.Add(FImageUtils::ImportFileAsTexture2D(Path));
+        ensureMsgf(Portraits.Last(),TEXT("Missing hero preview %s"),Name);
+    }
     Logo=FImageUtils::ImportFileAsTexture2D(FPaths::ProjectContentDir()/TEXT("UI/RiftRelay.png"));
     for (int i=0; i<5; ++i)
     {
@@ -125,14 +153,14 @@ void ARelayHUD::MenuPanel(ARelayPC* PC)
         const float Width=Photo->GetSizeX()*Zoom, Height=Photo->GetSizeY()*Zoom;
         DrawTexture(Photo,(WUI-Width)*.5f*ScaleUI,(HUI-Height)*.5f*ScaleUI,Width*ScaleUI,Height*ScaleUI,0,0,1,1);
     }
-    Box(0,0,WUI,HUI,Fade(Carbon,.20f));
+    Box(0,0,WUI,HUI,Fade(Carbon,PC->Row==1 ? .20f : .63f));
     Box(X-2,Y-2,484,748,Fade(Ice,.38f));
     Box(X,Y,480,744,Fade(Carbon,.98f));
     if (Logo)
         DrawTexture(Logo,X*ScaleUI,Y*ScaleUI,480*ScaleUI,150*ScaleUI,0,.222f,1,.556f);
     else Label(TEXT("RIFT  /  RELAY"),X+26,Y+32,54,White);
     Box(X,Y+148,480,1,Fade(Ice,.45f));
-    Label(TEXT("V E R S U S    /    11"),X+16,Y+153,16,Ice);
+    Label(TEXT("V E R S U S    /    12"),X+16,Y+153,16,Ice);
     Label(PC->GetNetMode()==NM_Standalone ? TEXT("ЛОКАЛЬНЫЙ МАТЧ") : PC->HasAuthority()?TEXT("LAN    /    СЕРВЕР"):TEXT("LAN    /    ИГРОК"),X+463,Y+153,15,Pale,1);
     const bool Full=GetWorld()->GetGameViewport() && GetWorld()->GetGameViewport()->IsFullScreenViewport();
     const FString Captions[]={TEXT("Режим"),TEXT("Арена"),TEXT("Герой"),TEXT("Боты"),Survival(PC->Rule)?TEXT("Побед до конца"):TEXT("Фраги до победы"),
@@ -166,28 +194,95 @@ void ARelayHUD::MenuPanel(ARelayPC* PC)
     const TCHAR* Routes[]={TEXT("Площадки и боковые трамплины"),TEXT("Виадуки над нижними проходами"),
         TEXT("Колоннады и высокие балконы"),TEXT("Узкие мосты над пропастью"),TEXT("Два форта и обходные пандусы")};
     const TCHAR* Skill[]={TEXT("Рывок по направлению движения"),TEXT("Метка и возврат в течение 5 с"),TEXT("Шаг вбок или обмен с двойником"),
-        TEXT("Дуэль • +15% урона друг другу"),TEXT("Аура • 30% шанс блока выстрела • 4 с")};
-    const TCHAR* First[]={TEXT("Рывки • нож +25% / +15% • бег +10%"),TEXT("Двойной импульс на 5 с"),TEXT("Двойник под управлением ИИ на 16 с"),
-        TEXT("Поглощение 30% • скорость −45% • 6 с"),TEXT("Джекпот • каждое 3-е попадание ×2")};
-    const TCHAR* Second[]={TEXT("Ударная волна и взлёт"),TEXT("Полная броня и возврат к метке"),TEXT("Копия героя противника на 7 с"),
-        TEXT("Урон по вам +30% • скорость +45% • 6 с"),TEXT("Страховка • спастись с 50 HP • 7 с")};
-    const float L=R-416, T=Y+388;
-    Box(L,T,416,356,Fade(Carbon,.94f));
-    Box(L,T,416,3,Ice);
-    Label(FString::Printf(TEXT("0%d    /    %s"),PC->Arena+1,*FString(ArenaName(PC->Arena)).ToUpper()),L+22,T+18,26,White);
-    Label(Routes[PC->Arena],L+22,T+56,18,Pale);
-    Label(TEXT("Ядро в центре     +25% заряда    /    20 с"),L+22,T+87,18,Ink(0xe4adff));
-    Box(L+22,T+125,372,1,Fade(Pale,.25f));
-    Label(Hero(PC->Hero),L+22,T+141,28,Ice);
-    Label(TEXT("ОДИН ЗАРЯД   /   ДВЕ УЛЬТЫ"),R-21,T+151,14,Pale,1);
+        TEXT("Оба дуэлянта наносят на 15% больше урона"),TEXT("Шанс заблокировать выстрел 30% • 4 с")};
+    const TCHAR* First[]={TEXT("Быстрые рывки и усиление ножа • 6 с"),TEXT("Двойной урон или две сферы Nova • 5 с"),TEXT("Создаёт управляемую ИИ копию на 16 с"),
+        TEXT("Поглощение 30% • скорость −45% • 6 с"),TEXT("Каждое 3-е прямое попадание ×2 • 6 с")};
+    const TCHAR* Second[]={TEXT("Подбрасывает вас и врагов рядом"),TEXT("Броня до 100 и возврат к метке"),TEXT("Перенимает способности врага на 7 с"),
+        TEXT("Урон по вам +30% • скорость +45% • 6 с"),TEXT("Один раз спасает от гибели • 7 с")};
+    const TCHAR* Powers[][3]={
+        {TEXT("Рывок"),TEXT("Форсаж"),TEXT("Ударная волна")},
+        {TEXT("Метка"),TEXT("Двойной импульс"),TEXT("Возврат")},
+        {TEXT("Смена мест"),TEXT("Двойник"),TEXT("Копия цели")},
+        {TEXT("Дуэль"),TEXT("Поглощение"),TEXT("Разгон")},
+        {TEXT("Аура"),TEXT("Джекпот"),TEXT("Страховка")}
+    };
+    const uint32 Hues[]={0x53fff2,0xd1aeff,0xff86ba,0xff9461,0xc3ff61};
+    static_assert(UE_ARRAY_COUNT(Powers)==HeroCount && UE_ARRAY_COUNT(Hues)==HeroCount);
+    const int Id=PC->Hero;
+    const auto Hue=Ink(Hues[Id]);
+    const bool MapFocus=PC->Row==1;
+    const float Width=366, L=R-Width;
+    const float T=Y+(MapFocus ? 388 : 189);
+    // Keep the map fully visible while changing arenas. Otherwise give the
+    // selected Blender render the space between setup and the ability list.
+    if (Portraits.IsValidIndex(Id) && Portraits[Id])
+    {
+        auto* Image=Portraits[Id].Get();
+        const float Area=L-X-480;
+        const float Mid=MapFocus ? L+Width*.5f : X+480+Area*.5f;
+        const float Aspect=float(Image->GetSizeX())/Image->GetSizeY();
+        const float Height=MapFocus ? 380.f : FMath::Min(748.f,Area*1.01f/Aspect);
+        const float Span=Height*Aspect;
+        const float Base=MapFocus ? T : Y+382+Height*.5f;
+        const float Floor=Base-.062f*Height;
+        if (Halo && !MapFocus)
+        {
+            const float Radius=Span*1.15f;
+            DrawTexture(Halo,(Mid-Radius)*ScaleUI,(Base-Height*1.13f)*ScaleUI,
+                Radius*2*ScaleUI,Height*1.26f*ScaleUI,0,0,1,1,Fade(Carbon,.92f));
+            DrawTexture(Halo,(Mid-Span*.64f)*ScaleUI,(Base-Height*.97f)*ScaleUI,
+                Span*1.28f*ScaleUI,Height*.94f*ScaleUI,0,0,1,1,Fade(Hue,.23f));
+        }
+        if (Stage)
+        {
+            DrawTexture(Stage,(Mid-Span*.5f)*ScaleUI,(Floor-Span*.095f)*ScaleUI,
+                Span*ScaleUI,Span*.19f*ScaleUI,0,0,1,1,Fade(Carbon,.98f));
+            DrawTexture(Stage,(Mid-Span*.47f)*ScaleUI,(Floor-Span*.081f)*ScaleUI,
+                Span*.94f*ScaleUI,Span*.162f*ScaleUI,0,0,1,1,Fade(Hue,.88f));
+        }
+        DrawTexture(Image,(Mid-Span*.5f)*ScaleUI,(Base-Height)*ScaleUI,Span*ScaleUI,Height*ScaleUI,0,0,1,1);
+    }
+    const float Top=MapFocus ? T : Y+41;
+    Box(L,Top,Width,127,Fade(Carbon,.95f));
+    Box(L,Top,Width,3,Ice);
+    Label(FString::Printf(TEXT("0%d    /    %s"),PC->Arena+1,*FString(ArenaName(PC->Arena)).ToUpper()),L+20,Top+16,24,White);
+    Label(Routes[PC->Arena],L+20,Top+55,17,Pale);
+    Label(TEXT("Ядро в центре     +25% заряда    /    20 с"),L+20,Top+87,17,Ink(0xe4adff));
+    const float Begin=MapFocus ? T+127 : T;
+    Box(L,Begin,Width,MapFocus ? 229 : 514,Fade(Carbon,.95f));
+    Box(L,Begin,Width,3,Hue);
     const TCHAR* Names[]={TEXT("Shift"),TEXT("Q"),TEXT("E")};
-    const TCHAR* Tips[]={Skill[PC->Hero],First[PC->Hero],Second[PC->Hero]};
+    const TCHAR* Tips[]={Skill[Id],First[Id],Second[Id]};
+    if (MapFocus)
+    {
+        Label(Hero(Id),L+20,Begin+12,26,Hue);
+        Label(TEXT("ОДИН ЗАРЯД   /   ДВЕ УЛЬТЫ"),R-20,Begin+21,13,Pale,1);
+        for (int i=0;i<3;++i)
+        {
+            const float At=Begin+60+i*50;
+            Box(L+19,At,38,34,Steel);
+            Label(Names[i],L+38,At+(i?4:9),i?21:14,i?Hue:White,.5f);
+            Label(Tips[i],L+69,At+7,16,White);
+        }
+        return;
+    }
+    Label(TEXT("ВЫБОР ГЕРОЯ"),L+22,T+23,15,Pale);
+    Label(FString::Printf(TEXT("%02d   /   %02d"),Id+1,HeroCount),R-22,T+22,17,Hue,1);
+    Label(Hero(Id),L+19,T+45,53,White);
+    const float Bar=(Width-44)/HeroCount;
+    for (int j=0;j<HeroCount;++j) Box(L+22+j*Bar,T+121,Bar-4,4,j==Id ? Hue : Ink(0x314146));
     for (int i=0;i<3;++i)
     {
-        Box(L+22,T+192+48*i,34,34,Steel);
-        Label(Names[i],L+39,T+(i?196:201)+48*i,i?21:14,i?Ice:White,.5f);
-        Label(Tips[i],L+70,T+198+48*i,18,White);
+        const float At=T+152+100*i;
+        Box(L+22,At,49,32,i ? Steel : Hue);
+        Label(Names[i],L+46,At+(i?4:6),i?21:16,i?Hue:Carbon,.5f);
+        Label(Powers[Id][i],L+86,At+1,22,White);
+        Label(Tips[i],L+22,At+44,17,Pale);
+        if (i<2) Box(L+22,At+81,Width-44,1,Fade(Pale,.16f));
     }
+    Box(L,T+456,Width,58,Fade(Hue,.10f));
+    Label(TEXT("Один заряд на две ульты"),L+22,T+473,18,Hue);
+    Label(TEXT("Q   /   E"),R-22,T+473,18,Hue,1);
 }
 
 void ARelayHUD::Scoreboard(ARelayState* S, ARunner* P)
@@ -591,6 +686,52 @@ void ARelayHUD::DrawHUD()
     else if (S->Phase == Lobby || !P) Label(TEXT("ОЖИДАНИЕ ХОСТА   /   G   ГЕРОЙ"),WUI*.5,HUI*.5,26,White,.5f);
     else Overlay(S,P);
 #if !UE_BUILD_SHIPPING
+    // Exercise local selection and all five network appearances in a single run.
+    static const bool HeroPreview=FParse::Param(FCommandLine::Get(),TEXT("RRHeroPreview"));
+    if (HeroPreview && PC->GetNetMode()==NM_Standalone && P)
+    {
+        static int Frame=0;
+        static double Capture=2.5;
+        const double Now=GetWorld()->GetTimeSeconds();
+        if (Now<Capture || FScreenshotRequest::IsScreenshotRequested()) return;
+        Capture=Now+.28;
+        if (Frame==0)
+        {
+            PC->Row=2;
+            PC->Hero=0;
+        }
+        else if (Frame<=HeroCount*2)
+        {
+            if (Frame%2)
+                FScreenshotRequest::RequestScreenshot(FPaths::ProjectSavedDir()/FString::Printf(TEXT("Hero%d.png"),PC->Hero),true,false);
+            else PC->Change(1);
+        }
+        else if (Frame==HeroCount*2+1)
+        {
+            GetWorld()->GetAuthGameMode<ARelayMode>()->BeginMatch(TDM,HeroCount,50,5,0,0);
+            S->SetPhase(Live,300);
+            PC->SetControlRotation(FRotator(-10,0,0));
+            P->SetActorLocation({-2450,0,94});
+            int Id=0;
+            for (auto* Bot : S->Roster())
+            {
+                if (Bot==P) continue;
+                Bot->SetActorLocation({-2120.,(Id-2)*130.,94});
+                Bot->SetActorRotation(FRotator(0,180,0));
+                if (auto* Controller=Bot->GetController()) Controller->SetControlRotation(FRotator(0,180,0));
+                Bot->Hero=Id++;
+                Bot->ThinkAt=Bot->MoveAt=1.e6f;
+                Bot->Goal=Bot->GetActorLocation();
+            }
+            P->Sidearm->SetHiddenInGame(true,true);
+            Capture=Now+.8;
+        }
+        else if (Frame==HeroCount*2+2)
+            FScreenshotRequest::RequestScreenshot(FPaths::ProjectSavedDir()/TEXT("Lineup.png"),true,false);
+        else FPlatformMisc::RequestExit(false);
+        ++Frame;
+        return;
+    }
     static const bool PickupPreview=FParse::Param(FCommandLine::Get(),TEXT("RRPickupPreview"));
     if (PickupPreview && S->bAuto && PC->GetNetMode()==NM_Standalone && P && S->Phase==Live)
     {
