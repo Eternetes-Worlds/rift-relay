@@ -363,13 +363,36 @@ void ARelayOrb::BeginPlay()
 {
     Super::BeginPlay();
     if (GetNetMode() != NM_DedicatedServer)
-        Shape(this, GetRootComponent(), 1, FVector::ZeroVector, FVector(31), Ink(0xff6929)*5.f, FRotator::ZeroRotator, true);
+    {
+        Visual=ArmoryPart(GetRootComponent(),TEXT("NovaBolt"));
+        UpdateBolt();
+    }
+}
+
+void ARelayOrb::UpdateBolt()
+{
+    // Only the shooter sees the short transition out of the first-person barrel.
+    // The server sweeps the unmodified root from eye level, even when firing down.
+    if (!Visual) return;
+    const auto* Pilot=Cast<ARunner>(GetOwner());
+    const auto* PC=Pilot ? Cast<ARelayPC>(Pilot->GetController()) : nullptr;
+    FVector Offset=FVector::ZeroVector;
+    double Size=1.;
+    if (PC && PC->IsLocalController() && !PC->ThirdPerson)
+    {
+        const auto Eye=Pilot->GetActorLocation()+FVector(0,0,Pilot->ViewOffset());
+        const auto Distance=FVector::Dist(GetActorLocation(),Eye);
+        const double Align=FMath::SmoothStep(72.,285.,Distance);
+        Offset=FVector(FMath::Max(0.,74.-Distance),13.,-18.)*(1.-Align);
+        Size=.24+.76*FMath::SmoothStep(72.,330.,Distance);
+    }
+    Visual->SetRelativeTransform(FTransform(FRotator(0,0,GetGameTimeSinceCreation()*670),Offset,FVector(Size)));
 }
 
 void ARelayOrb::Tick(float Dt)
 {
     Super::Tick(Dt);
-    if (!HasAuthority()) return;
+    if (!HasAuthority()) { UpdateBolt(); return; }
     auto* P = Cast<ARunner>(GetOwner());
     if (!IsValid(P)) { Destroy(); return; }
     const FVector A = GetActorLocation(), B = A + Flight*Dt;
@@ -388,7 +411,7 @@ void ARelayOrb::Tick(float Dt)
         P->Pop(Hit.Location+Hit.Normal*4,Direct,Underfoot && (JumpShot || Rising),Head,UltimateShot);
         Destroy();
     }
-    else SetActorLocation(B);
+    else { SetActorLocation(B); UpdateBolt(); }
 }
 
 void ARunner::Pop(FVector Center, ARunner* DirectHit, bool JumpShot, bool HeadHit, bool UltimateShot)
@@ -704,7 +727,13 @@ void ARunner::Effect_Implementation(FVector_NetQuantize From, FVector_NetQuantiz
     }
     if (FX!=Pellet && FX!=Impact) Relay::Sound(GetWorld(),FX,From,Local);
     if (BladeFX || FX==Launch || (FX==Impact && IsLocallyControlled() && IsPlayerControlled() && !BodyShown)) return;
-    if (auto* S=GetWorld()->GetGameState<ARelayState>()) S->AddVisual(From,To,FX);
+    // Cosmetic tracers originate at the bore, while hit tests still start at the eyes.
+    FVector TraceStart=From;
+    if ((Shooting || FX==Pellet) && WeaponModels.IsValidIndex(LastKit) && LastKit!=Blade)
+        if (auto* Frame=WeaponModels[LastKit].Frame.Get())
+            if (LastKit==ShotKit && Frame->IsVisible())
+                TraceStart=Frame->GetComponentTransform().TransformPosition(Muzzle(LastKit));
+    if (auto* S=GetWorld()->GetGameState<ARelayState>()) S->AddVisual(TraceStart,To,FX);
 }
 
 FString ARunner::PickupLabel() const

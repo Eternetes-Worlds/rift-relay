@@ -2,6 +2,7 @@
 #include "InputKeyEventArgs.h"
 #include "Competitive.h"
 #include "Components/CapsuleComponent.h"
+#include "Components/StaticMeshComponent.h"
 #include "Camera/CameraComponent.h"
 #include "Engine/World.h"
 #include "Engine/Engine.h"
@@ -1336,6 +1337,39 @@ void ARelayState::TestTick()
                     TEXT("difficulty speeds up attacks without extra health"));
                 LastShot=Shot;
                 LastDelay=Delay;
+            }
+            if (Failed) return;
+            // Check the actual actors and meshes after the final live reset.
+            PC->ThirdPerson=false;
+            for (const int Tool : Slots)
+            {
+                A->Rounds[Tool]=Magazine[Tool].Size;
+                A->Equip(Tool);
+                A->ShotKit=Tool;
+                A->ShotAt=GetWorld()->GetTimeSeconds()-.024f;
+                A->Animate(.016f);
+                const auto& Gun=A->WeaponModels[Tool];
+                Expect(Gun.Frame && Gun.Frame->GetStaticMesh() && Gun.Frame->GetAttachParent()==A->Hand &&
+                    Gun.Frame->GetCollisionEnabled()==ECollisionEnabled::NoCollision,TEXT("Blender frame at camera"));
+                int Visible=0;
+                for (const auto& Entry : A->WeaponModels) Visible+=Entry.Frame && Entry.Frame->IsVisible();
+                Expect(Visible==1 && A->Flash->IsVisible()==(Tool!=Blade),TEXT("one weapon and matching flash"));
+                if (Tool==Blade) continue;
+                if (!Gun.Magazine || !Gun.Action) { Expect(false,TEXT("missing armory parts")); return; }
+                A->ShotAt-=.28f;
+                A->Animate(.016f);
+                Expect(Gun.Action->GetStaticMesh() && Gun.Magazine->GetStaticMesh() &&
+                    (Tool==Eagle || Tool==Pulse || !Gun.Action->GetRelativeTransform().Equals(FTransform::Identity)),
+                    TEXT("loaded chamber, pump or rotor"));
+                A->ReloadEnd=Now()+Magazine[Tool].Seconds*.71f;
+                A->Animate(.016f);
+                Expect(Gun.Magazine->GetRelativeLocation().Size()>7,TEXT("magazine clears the well"));
+                A->ReloadEnd=0;
+                PC->ThirdPerson=true;
+                A->Animate(.016f);
+                Expect(Gun.Frame->GetAttachParent()==A->Grip && Gun.Magazine->GetRelativeLocation().IsNearlyZero(),
+                    TEXT("third person restores magazine after interrupt"));
+                PC->ThirdPerson=false;
             }
             if (Failed) return;
             UE_LOG(LogTemp, Display, TEXT("RR TEST COMPLETE"));

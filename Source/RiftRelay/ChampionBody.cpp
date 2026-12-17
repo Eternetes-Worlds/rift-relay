@@ -157,17 +157,16 @@ void UChampionBody::PoseGloves(const ARunner& Pilot,bool Loading)
     for (int j=0;j<Count;++j)
         P[j]=FTransform(Rest[j].GetRotation(),FVector(-140,0,-120),FVector(.01));
     const bool Blade=Pilot.LastKit==Relay::Blade, Pistol=Pilot.LastKit==Relay::Eagle;
-    const auto Held=(Blade ? Pilot.Edge : Pistol ? Pilot.Sidearm : Pilot.Hand)->GetRelativeTransform();
+    const auto Held=Pilot.Hand->GetRelativeTransform();
     for (int Fore : {LFore,RFore})
     {
         const bool Right=Fore==RFore;
         if (!Right && !Loading && (Blade || Pistol)) continue;
         const int Palm=Fore+1;
-        const auto Mount=Right ? Held : Loading ? Pilot.Loader->GetRelativeTransform() :
-            Pilot.SupportArm->GetRelativeTransform()*Held;
-        const FVector Center=Right ? Blade ? FVector(-1,0,-1) : Pistol ? FVector(-4,1,-6) : FVector(-10,1,-7) :
-            Loading ? FVector(-2,-3,-11) : FVector(8,-4,-7);
-        const auto Grip=Right ? FRotator(87,-5,0) : Loading ? FRotator(40,47,26) : FRotator(80,30,40);
+        const auto Mount=Right ? Held : Pilot.SupportArm->GetRelativeTransform()*Held;
+        const FVector Center=Right ? Blade ? FVector(-1,0,-1) : Pistol ? FVector(-5.65,1,-6) : FVector(-10,1,-7) :
+            FVector::ZeroVector;
+        const auto Grip=Right ? FRotator(87,-5,0) : FRotator(80,30,40);
         const FQuat Rotation=Mount.GetRotation()*Grip.Quaternion();
         const float Size=ActiveSuit==Relay::RollHero ? .70f : .79f;
         const auto Wrist=Mount.TransformPosition(Center)-Rotation.RotateVector(FVector(1,0,-6)*Size);

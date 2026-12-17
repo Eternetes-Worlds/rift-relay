@@ -19,6 +19,16 @@ class USoundWave;
 class UStaticMesh;
 class UStaticMeshComponent;
 
+// The three Blender meshes share an origin. Only the receiver changes parents.
+USTRUCT()
+struct FRelayWeapon
+{
+    GENERATED_BODY()
+    UPROPERTY() TObjectPtr<UStaticMeshComponent> Frame;
+    UPROPERTY() TObjectPtr<UStaticMeshComponent> Action=nullptr;
+    UPROPERTY() TObjectPtr<UStaticMeshComponent> Magazine=nullptr;
+};
+
 namespace Relay
 {
     enum Rule { DM, TDM, LMS, LTS };
@@ -129,7 +139,9 @@ namespace Relay
         float Age;
     };
     UStaticMesh* MeshOf(int Kind);
-    void BuildWeapon(USceneComponent* Root, int Weapon);
+    UStaticMeshComponent* ArmoryPart(USceneComponent* Root, const TCHAR* Name);
+    FRelayWeapon BuildWeapon(USceneComponent* Root, int Weapon);
+    FVector Muzzle(int Weapon);
     void BuildPickup(USceneComponent* Root, Item Kind);
     void BuildCourt(UWorld* World);
     void WarmAudio();
@@ -303,9 +315,6 @@ public:
     UPROPERTY(Transient) TObjectPtr<USceneComponent> BladeGrip;
     UPROPERTY(Transient) TObjectPtr<USceneComponent> Hand;
     UPROPERTY(Transient) TObjectPtr<USceneComponent> SupportArm;
-    UPROPERTY(Transient) TObjectPtr<USceneComponent> Sidearm;
-    UPROPERTY(Transient) TObjectPtr<UStaticMeshComponent> SideFlash;
-    UPROPERTY(Transient) TObjectPtr<USceneComponent> Edge;
     UPROPERTY(Transient) TObjectPtr<class UChampionBody> Gloves;
     UPROPERTY(Transient) TObjectPtr<UStaticMeshComponent> Flash;
     UPROPERTY(Replicated) TObjectPtr<ARunner> Original;
@@ -337,7 +346,7 @@ public:
     void OtherPower();
     UFUNCTION(Client, Reliable) void ResetControls();
     UPROPERTY(Transient) TObjectPtr<class UChampionBody> Body;
-    UPROPERTY(Transient) TArray<TObjectPtr<USceneComponent>> WeaponModels;
+    UPROPERTY(Transient) TArray<FRelayWeapon> WeaponModels;
     UPROPERTY(Transient) TObjectPtr<USceneComponent> AuraRing;
     UPROPERTY(Replicated) int32 ID = -1;
     UPROPERTY(Replicated) FString Alias;
@@ -354,8 +363,6 @@ public:
     float EagleSpread(float Clock) const { return FMath::Clamp((FocusAt-Clock)*Relay::BloomRecovery,0.f,Relay::MaxBloom); }
     UPROPERTY(Replicated) TArray<int32> Rounds;
     UPROPERTY(Replicated) float ReloadEnd=0.f;
-    UPROPERTY(Transient) TObjectPtr<USceneComponent> Loader;
-    UPROPERTY(Transient) TObjectPtr<USceneComponent> ReloadClip;
     float LastReloadProgress=0.f;
     void ResetRounds();
     void Equip(int Choice);
@@ -458,6 +465,8 @@ public:
     ARelayOrb();
     virtual void BeginPlay() override;
     virtual void Tick(float Dt) override;
+    UPROPERTY(Transient) TObjectPtr<UStaticMeshComponent> Visual;
+    void UpdateBolt();
     bool JumpShot = false;
     bool UltimateShot = false;
     FVector Flight = FVector::ZeroVector;

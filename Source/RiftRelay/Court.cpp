@@ -411,13 +411,11 @@ void Relay::BuildCourt(UWorld* World)
     }
     for (auto Spot : Items(Map))
     {
-        const double D = Spot.Kind == Pad ? 234 : IsSuper(Spot.Kind) ? 212 : 136;
+        if (Spot.Kind==Pad) continue;
+        const double D = IsSuper(Spot.Kind) ? 212 : 136;
         Court.Add(Spot.Floor+FVector(0,0,5),{D,D,10},Dark,false,Zero,2);
         Court.Add(Spot.Floor+FVector(0,0,11),{D*.85,D*.85,4},PickupColors[Spot.Kind],false,Zero,2,true);
         Court.Add(Spot.Floor+FVector(0,0,14),{D*.67,D*.67,3},Teal,false,Zero,2);
-        if (Spot.Kind == Pad)
-            for(int i=-1;i<=1;++i)
-                Court.Add(Spot.Floor+FVector(i*37.,0,17),{13,85,4},0x9fffff,false,Zero,0,true);
     }
     Court.Add({0,0,0},{10000,10000,10000},Sky,false,Zero,4,true);
     for (const auto& Pair : Court.Batches) Pair.Value->RegisterComponent();
@@ -484,17 +482,14 @@ void ARelayState::BuildTokens()
     if (GetNetMode() == NM_DedicatedServer) return;
     for (const auto& Spot : Items(Built))
     {
-        if (Spot.Kind == Pad) { Tokens.Add(nullptr); continue; }
         auto* Token = NewObject<USceneComponent>(Geometry.Get());
         Token->RegisterComponent();
-        Tokens.Add(Token);
-        const auto White = Ink(0xfff9d9)*2;
-        if (Spot.Kind==Core)
+        BuildPickup(Token,Spot.Kind);
+        if (Spot.Kind==Pad)
         {
-            Shape(Geometry.Get(),Token,0,{},FVector(64),Ink(0xd141ff)*3,FRotator(45,0,45),true);
-            for (int i : {-1,1})
-                Shape(Geometry.Get(),Token,0,{0,i*49.,0},{14,14,104},White,FRotator(0,0,i*25),true);
+            Token->SetWorldLocation(Spot.Floor);
+            Tokens.Add(nullptr); // Pads stay on the ground and never respawn.
         }
-        else BuildPickup(Token,Spot.Kind);
+        else Tokens.Add(Token);
     }
 }

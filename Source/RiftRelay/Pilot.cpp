@@ -703,6 +703,14 @@ void ARunner::CalcCamera(float Dt, FMinimalViewInfo& Out)
         }
         else SetPerspective(false);
         Out.FOV += FMath::Max(0.f, float(GetVelocity().Size2D()) - float(RunSpeed))*.004f;
+        if (PC && !PC->ThirdPerson)
+        {
+            // Compress only the viewmodel depth so the barrel stays inside the capsule.
+            Out.bUseFirstPersonParameters=true;
+            Out.FirstPersonFOV=Out.FOV;
+            Out.FirstPersonScale=.36f;
+            Out.PerspectiveNearClipPlane=2.f;
+        }
     }
 }
 

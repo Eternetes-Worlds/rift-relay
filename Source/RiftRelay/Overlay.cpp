@@ -217,7 +217,7 @@ void ARelayHUD::MenuPanel(ARelayPC* PC)
         DrawTexture(Logo,X*ScaleUI,Y*ScaleUI,480*ScaleUI,150*ScaleUI,0,.222f,1,.556f);
     else Label(TEXT("RIFT  /  RELAY"),X+26,Y+32,54,White);
     Box(X,Y+148,480,1,Fade(Ice,.45f));
-    Label(TEXT("V E R S U S    /    13"),X+16,Y+153,16,Ice);
+    Label(TEXT("V E R S U S    /    14"),X+16,Y+153,16,Ice);
     Label(PC->GetNetMode()==NM_Standalone ? TEXT("ЛОКАЛЬНЫЙ МАТЧ") : PC->HasAuthority()?TEXT("LAN    /    СЕРВЕР"):TEXT("LAN    /    ИГРОК"),X+463,Y+153,15,Pale,1);
     const bool Full=GetWorld()->GetGameViewport() && GetWorld()->GetGameViewport()->IsFullScreenViewport();
     const FString Captions[]={TEXT("Режим"),TEXT("Арена"),TEXT("Герой"),TEXT("Боты"),TEXT("Сложность"),Survival(PC->Rule)?TEXT("Побед до конца"):TEXT("Фраги до победы"),
@@ -390,7 +390,7 @@ void ARelayHUD::PickupHint(ARelayState* S, ARunner* P, FVector2D Reticle)
     for (int i=0; i<S->Tokens.Num(); ++i)
     {
         const auto* Token=S->Tokens[i].Get();
-        if (!Token || !Token->IsVisible() || Items(S->Built)[i].Kind==Core) continue;
+        if (!Token || !Token->IsVisible()) continue;
         const FVector Point=Token->GetComponentLocation();
         const double Distance=FVector::Dist(Eye,Point);
         if (Distance>2200. || Distance<1.) continue;
@@ -411,7 +411,7 @@ void ARelayHUD::PickupHint(ARelayState* S, ARunner* P, FVector2D Reticle)
     if (!PlayerOwner->ProjectWorldLocationToScreen(Anchor,Top,true)) return;
     const Item Kind=Items(S->Built)[Focus].Kind;
     const TCHAR* Names[]={TEXT("ЗДОРОВЬЕ  +35"),TEXT("БРОНЯ  +50"),TEXT("[3]  PRISM"),
-        TEXT("[5]  NOVA"),TEXT(""),TEXT(""),TEXT("[4]  PULSE"),
+        TEXT("[5]  NOVA"),TEXT(""),TEXT("УЛЬТА  +25%"),TEXT("[4]  PULSE"),
         TEXT("ЗДОРОВЬЕ  +100"),TEXT("БРОНЯ  +100")};
     const float Left=At.X-80;
     const float Above=FMath::Min(Top.Y/ScaleUI-40.,Reticle.Y-72.);
@@ -763,7 +763,11 @@ void ARelayHUD::DrawHUD()
         static int Frame=0;
         static double Capture=2.5;
         // First-person arms are created lazily on the first live tick after BeginMatch.
-        if (Frame==HeroCount*2+4 && P->Gloves) P->Gloves->SetHiddenInGame(true);
+        if (Frame==HeroCount*2+4 && P->Gloves)
+        {
+            P->Hand->SetHiddenInGame(true,true);
+            P->Gloves->SetHiddenInGame(true);
+        }
         const double Now=GetWorld()->GetTimeSeconds();
         if (Now<Capture || FScreenshotRequest::IsScreenshotRequested()) return;
         Capture=Now+.28;
@@ -800,11 +804,15 @@ void ARelayHUD::DrawHUD()
                 Bot->SetActorLocation({-2120.,(Id-2)*130.,94});
                 Bot->SetActorRotation(FRotator(0,180,0));
                 if (auto* Controller=Bot->GetController()) Controller->SetControlRotation(FRotator(0,180,0));
+                const int Tools[]={Pulse,Blade,Eagle,Fan,Orb};
+                static_assert(UE_ARRAY_COUNT(Tools)==HeroCount);
+                const auto Tool=Tools[Id%HeroCount];
+                Bot->Rounds[Tool]=Magazine[Tool].Size;
+                Bot->Equip(Tool);
                 Bot->Hero=Id++;
                 Bot->ThinkAt=Bot->MoveAt=1.e6f;
                 Bot->Goal=Bot->GetActorLocation();
             }
-            P->Sidearm->SetHiddenInGame(true,true);
             Capture=Now+.8;
         }
         else if (Frame==HeroCount*2+4)
@@ -814,7 +822,7 @@ void ARelayHUD::DrawHUD()
             const int Index=(Frame-HeroCount*2-5)/2;
             if (Frame%2)
             {
-                P->Sidearm->SetHiddenInGame(false,true);
+                P->Hand->SetHiddenInGame(false,true);
                 if (P->Gloves) P->Gloves->SetHiddenInGame(false);
                 PC->SetControlRotation(FRotator(0,0,0));
                 P->Hero=Index;
@@ -852,6 +860,58 @@ void ARelayHUD::DrawHUD()
         ++Frame;
         return;
     }
+    // A repeatable first-person cycle using normal equip, fire and reload paths.
+    static const bool Armory=FParse::Param(FCommandLine::Get(),TEXT("RRArmoryPreview"));
+    if (Armory && S->bAuto && PC->GetNetMode()==NM_Standalone && P && S->Phase==Live)
+    {
+        static int Slot=0, Step=0;
+        static double At=0;
+        const double Now=GetWorld()->GetTimeSeconds();
+        if (Now<At || FScreenshotRequest::IsScreenshotRequested()) return;
+        if (Slot>=SlotCount) { FPlatformMisc::RequestExit(false); return; }
+        const int Tool=Slots[Slot];
+        auto Snap=[&](const TCHAR* Label)
+        {
+            FScreenshotRequest::RequestScreenshot(FPaths::ProjectSavedDir()/
+                FString::Printf(TEXT("Kit%d%s.png"),Slot+1,Label),true,false);
+        };
+        switch (Step++)
+        {
+            case 0:
+                P->SetActorLocation({-2520,240,94});
+                PC->SetControlRotation(FRotator(0,0,0));
+                P->Rounds[Tool]=Magazine[Tool].Size;
+                P->Equip(Tool);
+                P->FireAt=0;
+                At=Now+.35;
+                break;
+            case 1: Snap(TEXT("Idle")); break;
+            case 2: P->Shoot(); At=Now+(Tool==Blade?.14:.015); break;
+            case 3: Snap(TEXT("Fire")); At=Now+.22; break;
+            case 4:
+                Snap(TEXT("Return"));
+                if (Tool==Blade) Step=9;
+                At=Now+.58;
+                break;
+            case 5:
+                P->StartReload();
+                At=Now+Magazine[Tool].Seconds*.27;
+                break;
+            case 6: Snap(TEXT("Open")); At=Now+Magazine[Tool].Seconds*.22; break;
+            case 7: Snap(TEXT("Insert")); At=Now+Magazine[Tool].Seconds*.24; break;
+            case 8: Snap(TEXT("Close")); At=Now+.65; break;
+            case 9:
+                P->SetActorLocation({4657,0,94});
+                At=Now+.22;
+                break;
+            default:
+                Snap(TEXT("Wall"));
+                ++Slot;
+                Step=0;
+                break;
+        }
+        return;
+    }
     static const bool PickupPreview=FParse::Param(FCommandLine::Get(),TEXT("RRPickupPreview"));
     if (PickupPreview && S->bAuto && PC->GetNetMode()==NM_Standalone && P && S->Phase==Live)
     {
@@ -862,6 +922,7 @@ void ARelayHUD::DrawHUD()
             {Nova,{0,265,0},TEXT("Nova")}, {Med,{-260,0,0},TEXT("Med")},
             {Shield,{-260,0,0},TEXT("Shield")}, {Burst,{-880,0,0},TEXT("Distance")},
             {Heart,{380,0,0},TEXT("Heart")}, {Aegis,{-380,0,0},TEXT("Aegis")},
+            {Core,{-285,0,0},TEXT("Core")}, {Pad,{-343,0,0},TEXT("Pad")},
             {Rapid,{0,-265,0},TEXT("ThirdPerson")}
         };
         static int Index=0;
@@ -1202,7 +1263,7 @@ void ARelayHUD::DrawHUD()
                 Pilots[5]->Hit(200,P,true,DamageKind::Shot,{Eagle,true});
                 P->Rounds[Eagle]=2;
                 P->Reload();
-                NextShot=Time+.49;
+                NextShot=Time+.588;
                 break;
             }
             case 54:
