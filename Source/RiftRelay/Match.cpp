@@ -71,19 +71,21 @@ void ARelayMode::StartPlay()
     S->bAuto = FParse::Param(FCommandLine::Get(), TEXT("RRPlay"));
     if (S->bTest || S->bAuto || IsRunningDedicatedServer())
     {
-        int32 R = 0, N = 5, L = 0, T = 5, Map = 0;
+        int32 R = 0, N = 5, L = 0, T = 5, Map = 0, Level = NormalBots;
         FParse::Value(FCommandLine::Get(), TEXT("RRArena="), Map);
         FParse::Value(FCommandLine::Get(), TEXT("RRMode="), R);
         FParse::Value(FCommandLine::Get(), TEXT("RRBots="), N);
         FParse::Value(FCommandLine::Get(), TEXT("RRTarget="), L);
         FParse::Value(FCommandLine::Get(), TEXT("RRMinutes="), T);
-        BeginMatch(R, N, L > 0 ? L : Survival(R) ? 3 : 15, T, 0, Map);
+        FParse::Value(FCommandLine::Get(), TEXT("RRDifficulty="), Level);
+        BeginMatch(R, N, L > 0 ? L : Survival(R) ? 3 : 15, T, 0, Map, Level);
     }
 }
 
-void ARelayMode::BeginMatch(int RuleId, int Bots, int Target, int Minutes, int Hero, int Map)
+void ARelayMode::BeginMatch(int RuleId, int Bots, int Target, int Minutes, int Hero, int Map, int Difficulty)
 {
     auto* S = GetGameState<ARelayState>();
+    S->Difficulty=FMath::Clamp(Difficulty,0,Levels-1);
     S->Arena = FMath::Clamp(Map,0,4);
     S->Rebuild();
     S->Rule = FMath::Clamp(RuleId, 0, 3);
@@ -137,6 +139,7 @@ void ARelayState::GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& OutLifet
     Super::GetLifetimeReplicatedProps(OutLifetimeProps);
     DOREPLIFETIME(ARelayState, Arena);
     DOREPLIFETIME(ARelayState, Rule);
+    DOREPLIFETIME(ARelayState, Difficulty);
     DOREPLIFETIME(ARelayState, Phase);
     DOREPLIFETIME(ARelayState, Round);
     DOREPLIFETIME(ARelayState, Target);
@@ -201,8 +204,10 @@ void ARelayState::Respawn(ARunner* P)
     }
     P->ClearPower();
     if (!P->Bot && P->HasActorBegunPlay()) P->ResetControls();
-    P->HP = 100;
-    P->Armor=0;
+    P->HP = SpawnHP;
+    P->Armor=SpawnArmor;
+    P->Tracked.Reset();
+    P->ReactAt=0;
     P->ResetRounds();
     P->QueuedOrbUntil = -1;
     P->Kit = Eagle;
@@ -389,7 +394,7 @@ void ARelayState::Tick(float Dt)
                         if (Arena==0)
                         {
                             Other->HP=100;
-                            Other->Armor=0;
+                            Other->Armor=SpawnArmor;
                             for (const Spot& Point : Items(Arena))
                             {
                                 if (!IsSuper(Point.Kind)) continue;
@@ -432,7 +437,7 @@ void ARelayState::Tick(float Dt)
                     auto* Host=CastChecked<ARunner>(GetWorld()->GetFirstPlayerController()->GetPawn());
                     Host->TeleportTo({-1650,0,94},FRotator::ZeroRotator,false,true);
                     Host->HP=100;
-                    Host->Armor=0;
+                    Host->Armor=Other->Armor=0;
                     Host->ProtectedUntil=0;
                     Other->Charge=100;
                     TestStep++;
@@ -470,6 +475,20 @@ void ARelayState::Tick(float Dt)
                     Host->HP=100;
                     TestStep++;
                 }
+                if (TestStep==9 && Other->NextHero==2)
+                {
+                    Respawn(Other);
+                    auto* Host=CastChecked<ARunner>(GetWorld()->GetFirstPlayerController()->GetPawn());
+                    Host->NextHero=Asher;
+                    Respawn(Host);
+                    Host->TeleportTo({-1650,0,94},FRotator(0,180,0),false,true);
+                    Other->TeleportTo({-2100,0,94},FRotator::ZeroRotator,false,true);
+                    Other->GetController()->SetControlRotation(FRotator::ZeroRotator);
+                    Host->ProtectedUntil=Other->ProtectedUntil=0;
+                    Host->Charge=22;
+                    Other->Charge=100;
+                    TestStep++;
+                }
                 if (!Other->GetCharacterMovement()->IsFalling()) continue;
                 if (Elapsed>TestTime)
                 {
@@ -478,7 +497,7 @@ void ARelayState::Tick(float Dt)
                         Other->GetVelocity().Size2D(),Other->GetActorLocation().X,Other->GetActorLocation().Y);
                 }
             }
-            if (Elapsed>42) FPlatformMisc::RequestExit(false);
+            if (Elapsed>59) FPlatformMisc::RequestExit(false);
         }
         if (!HasAuthority())
         {
@@ -542,7 +561,7 @@ void ARelayState::Tick(float Dt)
                     for (int i=0; i<Items(Arena).Num(); ++i)
                         if (IsSuper(Items(Arena)[i].Kind) && BackAt.IsValidIndex(i) && BackAt[i]>Clock+50) ++Waiting;
                     UE_LOG(LogTemp,Display,TEXT("RR NETWORK TEMPLE hp=%d armor=%d cooldowns=%d"),P->HP,P->Armor,Waiting);
-                    if (P->HP!=200 || P->Armor!=100 || Waiting!=2)
+                    if (P->HP!=200 || P->Armor!=150 || Waiting!=2)
                     {
                         UE_LOG(LogTemp,Error,TEXT("RR FAIL network temple pickups"));
                         FPlatformMisc::RequestExitWithStatus(false,1);
@@ -640,11 +659,36 @@ void ARelayState::Tick(float Dt)
                 TestStep++;
             }
             if (P && TestStep==27 && P->ReloadEnd>Clock && P->Rounds[Eagle]==6) TestStep++;
-            const bool Passed=P && TestStep==28 && !P->ReloadEnd && P->Rounds[Eagle]==7;
-            if (Passed || Elapsed>32)
+            if (P && TestStep==28 && !P->ReloadEnd && P->Rounds[Eagle]==7)
+            {
+                UE_LOG(LogTemp,Display,TEXT("RR NETWORK RELOAD step=28 eagle=7"));
+                P->ChooseHero(2);
+                TestStep++;
+            }
+            if (P && TestStep==29 && P->Hero==2 && P->Charge==100 && P->Armor==SpawnArmor)
+            {
+                PC->SetControlRotation(FRotator(-8,0,0));
+                TestTime=Elapsed+.25;
+                TestStep++;
+            }
+            if (P && TestStep==30 && Elapsed>TestTime)
+            {
+                P->Alternative();
+                TestStep++;
+            }
+            if (P && TestStep==31 && P->Hero==Asher && P->CopyUntil>Clock+8 && P->Charge==100 && !P->PowerMode)
+            {
+                UE_LOG(LogTemp,Display,TEXT("RR NETWORK COPY charge=%d duration=%.2f difficulty=%d"),P->Charge,P->CopyUntil-Clock,Difficulty);
+                P->Ability(true);
+                TestStep++;
+            }
+            if (P && TestStep==32 && !P->Charge && P->AsherMode(Clock)==AsherGuard) TestStep++;
+            if (P && TestStep==33 && P->CopyUntil>Clock && !P->PowerMode && P->Hero==Asher) TestStep++;
+            const bool Passed=P && TestStep==34 && P->Hero==2 && !P->CopyUntil && !P->Charge;
+            if (Passed || Elapsed>48)
             {
                 if (!Passed) UE_LOG(LogTemp,Error,TEXT("RR FAIL network step=%d"),TestStep);
-                if (P) UE_LOG(LogTemp,Display,TEXT("RR NETWORK RELOAD step=%d eagle=%d"),TestStep,P->Rounds[Eagle]);
+                if (P) UE_LOG(LogTemp,Display,TEXT("RR NETWORK COPY step=%d restored=%d"),TestStep,int(Passed));
                 UE_LOG(LogTemp,Display,TEXT("RR NETWORK CLIENT phase=%d rule=%d arena=%d pilots=%d items=%d pawn=%s"),Phase,Rule,Built,Roster().Num(),BackAt.Num(),P ? *P->Alias : TEXT("missing"));
                 FPlatformMisc::RequestExitWithStatus(false,Passed ? 0 : 1);
             }

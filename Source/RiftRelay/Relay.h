@@ -24,7 +24,28 @@ namespace Relay
     enum Rule { DM, TDM, LMS, LTS };
     enum Phase { Lobby, Ready, Live, Break, Results };
     enum Item { Med, Shield, Burst, Nova, Pad, Core, Rapid, Heart, Aegis };
-    constexpr int SuperCap=200;
+    constexpr int SuperCap=200, SpawnHP=100, SpawnArmor=50;
+    constexpr float CopySeconds=10.f;
+    struct FBotProfile
+    {
+        float ThinkSeconds, Reaction, AimError, TriggerChance, HeadChance, EagleInterval, Cadence, SkillChance;
+    };
+    constexpr FBotProfile BotProfiles[]={
+        {.245f,.44f,1.42f,.58f,.04f,.95f,2.7f,.025f},
+        {.165f,.23f,1.04f,.78f,.15f,.67f,2.05f,.045f},
+        {.100f,.11f,.68f,.93f,.34f,.49f,1.48f,.065f}
+    };
+    constexpr int Levels=UE_ARRAY_COUNT(BotProfiles);
+    constexpr int NormalBots=1;
+    inline const TCHAR* LevelName(int Id)
+    {
+        const TCHAR* Names[]={TEXT("Слабые"),TEXT("Средние"),TEXT("Эксперты")};
+        static_assert(UE_ARRAY_COUNT(Names)==Levels);
+        return Names[FMath::Clamp(Id,0,Levels-1)];
+    }
+    constexpr int MenuRows=9, StartButton=MenuRows, ResumeButton=MenuRows+1, QuitButton=MenuRows+2;
+    constexpr float RowHeight=41.f;
+    FBox2D HeroFrame(float W,float H,bool MapFocus);
     constexpr float SuperDelay=60.f;
     inline bool IsSuper(Item Kind) { return Kind==Heart || Kind==Aegis; }
     constexpr uint32 PickupColors[]={0x5effa6,0x32ccff,0xffcb3f,0xff522b,0x61fffd,0xe079ff,0x68afff,0xff2045,0x21eaff};
@@ -41,8 +62,8 @@ namespace Relay
         int Tool=INDEX_NONE;
         bool Ultimate=false;
     };
-    constexpr double EagleNear = 800., EagleFar = 3200.;
-    constexpr float BloomRecovery = 12.f, MaxBloom = 8.f;
+    constexpr double EagleNear = 600., EagleFar = 3400.;
+    constexpr float BloomRecovery = 15.f, MaxBloom = 12.f, BloomStep = 6.8f;
     constexpr int PrismCoreCount=5, PrismCount=PrismCoreCount+8;
     using FShotRays = TArray<FVector,TInlineAllocator<PrismCount>>;
     int PrismDamage(int Index, bool Head);
@@ -75,7 +96,6 @@ namespace Relay
     constexpr float LightInterval=.34f, HeavyInterval=.78f;
     enum class DamageKind : uint8 { Other, Shot, BladeStrike };
     inline bool AuraStops(float Draw) { return Draw<.30f; }
-    // PowerMode 2 is reserved for Twin's borrowed kit.
     constexpr int AsherGuard=1, AsherSurge=3;
     constexpr float AsherDuration=6.f;
     constexpr float DuelCooldown=8.f;
@@ -130,7 +150,7 @@ public:
     virtual AActor* ChoosePlayerStart_Implementation(AController* Player) override;
     virtual void HandleStartingNewPlayer_Implementation(APlayerController* Player) override;
     virtual void Logout(AController* Exiting) override;
-    void BeginMatch(int Rule, int Bots, int Target, int Minutes, int Hero, int Arena = 0);
+    void BeginMatch(int Rule, int Bots, int Target, int Minutes, int Hero, int Arena = 0, int Difficulty = Relay::NormalBots);
     int NextID = 0;
 };
 
@@ -177,6 +197,8 @@ public:
     UPROPERTY(Transient) TArray<TObjectPtr<UInstancedStaticMeshComponent>> FXMeshes;
     TArray<TArray<FTransform>> FXTransforms;
     UPROPERTY(Replicated) int32 Rule = 0;
+    UPROPERTY(Replicated) int32 Difficulty = Relay::NormalBots;
+    const Relay::FBotProfile& BotSettings() const { return Relay::BotProfiles[FMath::Clamp(Difficulty,0,Relay::Levels-1)]; }
     UPROPERTY(Replicated) int32 Phase = 0;
     UPROPERTY(Replicated) int32 Round = 0;
     UPROPERTY(Replicated) int32 Target = 15;
@@ -225,6 +247,10 @@ public:
     bool ThirdPerson = false, MenuRequested = false, ConfirmExit = false;
     int Arena = 0, Hover = -1, LastStrafe = 0;
     float MouseX = -1, MouseY = -1, LastX = -1, LastY = -1;
+    int Difficulty=Relay::NormalBots;
+    bool Spinning=false;
+    float HeroYaw=0;
+    bool DragHero(float X,float Y,float W,float H,bool Pressed,bool Held);
     void MenuInput();
     void Change(int Dir);
     int Row = 0, Rule = 0, Bots = 5, Target = 15, Minutes = 5, Hero = 0;
@@ -280,8 +306,7 @@ public:
     UPROPERTY(Transient) TObjectPtr<USceneComponent> Sidearm;
     UPROPERTY(Transient) TObjectPtr<UStaticMeshComponent> SideFlash;
     UPROPERTY(Transient) TObjectPtr<USceneComponent> Edge;
-    UPROPERTY(Transient) TObjectPtr<UStaticMeshComponent> Forearm;
-    UPROPERTY(Transient) TObjectPtr<UStaticMeshComponent> Cuff;
+    UPROPERTY(Transient) TObjectPtr<class UChampionBody> Gloves;
     UPROPERTY(Transient) TObjectPtr<UStaticMeshComponent> Flash;
     UPROPERTY(Replicated) TObjectPtr<ARunner> Original;
     UPROPERTY(Replicated) bool Replica = false;
@@ -289,6 +314,10 @@ public:
     UPROPERTY(Replicated) float SparkUntil = 0;
     UFUNCTION(Server, Reliable) void Alternative();
     void ClearPower();
+    void EndUltimate();
+    void UpdatePowers(float Clock);
+    UPROPERTY(Replicated) float CopyUntil=0;
+    bool UsingPower(float Clock) const { return Replica || UltEnd>Clock || CopyUntil>Clock; }
     void RemoveCopy();
     void SetPerspective(bool Visible);
     void Fourth();
@@ -315,8 +344,8 @@ public:
     UPROPERTY(Replicated) int32 Side = 0;
     UPROPERTY(Replicated) int32 Hero = 0;
     UPROPERTY(Replicated) int32 NextHero = 0;
-    UPROPERTY(Replicated) int32 HP = 100;
-    UPROPERTY(Replicated) int32 Armor = 0;
+    UPROPERTY(Replicated) int32 HP = Relay::SpawnHP;
+    UPROPERTY(Replicated) int32 Armor = Relay::SpawnArmor;
     UPROPERTY(Replicated) int32 Kills = 0;
     UPROPERTY(Replicated) int32 Falls = 0;
     UPROPERTY(Replicated) int32 Wins = 0;
@@ -348,13 +377,12 @@ public:
     int RollMode(float Clock) const
     {
         if (Hero!=Relay::RollHero || Clock>=UltEnd) return 0;
-        return PowerMode==2 ? Relay::Jackpot : PowerMode;
+        return PowerMode;
     }
     int AsherMode(float Clock) const
     {
         if (Hero!=Relay::Asher || UltEnd<=Clock) return 0;
-        // Twin borrows the defensive stance, never the penalty of the second ultimate.
-        return PowerMode==2 ? Relay::AsherGuard : PowerMode;
+        return PowerMode;
     }
     double Pace(float Clock) const
     {
@@ -379,7 +407,7 @@ public:
     bool Active() const;
     bool Foe(const ARunner* Other) const;
     bool HeadOnLine(FVector Start, FVector End, double Radius = 0) const;
-    void Hit(int Power, ARunner* Source, bool Head=false, bool Pierce=false, Relay::DamageKind Kind=Relay::DamageKind::Other, Relay::FAttack Attack={});
+    void Hit(int Power, ARunner* Source, bool Head=false, Relay::DamageKind Kind=Relay::DamageKind::Other, Relay::FAttack Attack={});
     void Pop(FVector Center, ARunner* DirectHit=nullptr, bool JumpShot=false, bool HeadHit=false, bool UltimateShot=false);
     UFUNCTION(NetMulticast, Unreliable) void SurfaceHit(FVector_NetQuantize10 Point, FVector_NetQuantizeNormal Normal, bool Blast);
     FRandomStream ShotRandom;
@@ -410,6 +438,8 @@ public:
     float JumpBufferedUntil = -1;
     float FireAt = 0, PadAt = 0, ThinkAt = 0, MoveAt = 0, JumpAt = 0;
     FVector Goal = FVector::ZeroVector;
+    TWeakObjectPtr<ARunner> Tracked;
+    float ReactAt=0;
     FRotator BotView = FRotator::ZeroRotator;
     float Kick = 0, Step = 0, HurtAt = -10, MarkAt = -10, MessageUntil = -10;
     FString Message;
@@ -454,6 +484,12 @@ private:
     UPROPERTY(Transient) TArray<TObjectPtr<UTexture2D>> ArenaPhotos;
     UPROPERTY(Transient) TObjectPtr<UTexture2D> Stage;
     UPROPERTY(Transient) TObjectPtr<UTexture2D> Halo;
-    UPROPERTY(Transient) TArray<TObjectPtr<UTexture2D>> Portraits;
+    void UpdateStage(ARelayPC* PC, FLinearColor Hue);
+    UPROPERTY(Transient) TObjectPtr<UChampionBody> Mannequin;
+    UPROPERTY(Transient) TObjectPtr<class USceneCaptureComponent2D> Studio;
+    UPROPERTY(Transient) TObjectPtr<class UMaterialInstanceDynamic> Screen;
+    UPROPERTY(Transient) TObjectPtr<class UTextureRenderTarget2D> Picture;
+    double NextPose=0;
+    int StageHero=INDEX_NONE;
     float ScaleUI = 1, WUI = 0, HUI = 0;
 };

@@ -1,4 +1,8 @@
 #include "Relay.h"
+#include "ChampionBody.h"
+#include "Components/SceneCaptureComponent2D.h"
+#include "Engine/TextureRenderTarget2D.h"
+#include "Materials/MaterialInstanceDynamic.h"
 #include "Engine/Texture2D.h"
 #include "Engine/GameViewportClient.h"
 #include "ImageUtils.h"
@@ -126,18 +130,71 @@ void ARelayHUD::BeginPlay()
     if (FApp::CanEverRender()) DamageMask=MakeDamageMask();
     Stage=MakeStage(false);
     Halo=MakeStage(true);
-    for (const TCHAR* Name : ChampionAssets)
-    {
-        const auto Path=FPaths::ProjectContentDir()/FString::Printf(TEXT("UI/%s.png"),Name);
-        Portraits.Add(FImageUtils::ImportFileAsTexture2D(Path));
-        ensureMsgf(Portraits.Last(),TEXT("Missing hero preview %s"),Name);
-    }
     Logo=FImageUtils::ImportFileAsTexture2D(FPaths::ProjectContentDir()/TEXT("UI/RiftRelay.png"));
     for (int i=0; i<5; ++i)
     {
         const FString Path=FPaths::ProjectContentDir()/FString::Printf(TEXT("UI/Arena%d.png"),i);
         ArenaPhotos.Add(FImageUtils::ImportFileAsTexture2D(Path));
     }
+}
+
+void ARelayHUD::UpdateStage(ARelayPC* PC,FLinearColor Hue)
+{
+    if (!FApp::CanEverRender()) return;
+    if (!Studio)
+    {
+        auto* Material=LoadObject<UMaterialInterface>(nullptr,TEXT("/Game/Effects/Champions/M_Stage.M_Stage"));
+        if (!ensure(Material)) return;
+        // A local, non-colliding display rig. It never joins the match roster.
+        SetActorHiddenInGame(false);
+        Picture=NewObject<UTextureRenderTarget2D>(this);
+        Picture->ClearColor=FLinearColor::Black;
+        Picture->InitCustomFormat(768,1152,PF_FloatRGBA,true);
+        Picture->UpdateResourceImmediate(true);
+        Screen=UMaterialInstanceDynamic::Create(Material,this);
+        Screen->SetTextureParameterValue(TEXT("Hero"),Picture);
+        const FVector Origin(0,0,8000);
+        auto* Pivot=NewObject<USceneComponent>(this);
+        Pivot->RegisterComponent();
+        Pivot->SetWorldLocation(Origin);
+        Mannequin=NewObject<UChampionBody>(this);
+        Mannequin->SetupAttachment(Pivot);
+        Mannequin->Initialize();
+        Mannequin->SetOwnerNoSee(false);
+        Mannequin->SetVisibleInSceneCaptureOnly(true);
+        Mannequin->SetCastShadow(false);
+        Mannequin->RegisterComponent();
+        Studio=NewObject<USceneCaptureComponent2D>(this);
+        Studio->bCaptureEveryFrame=false;
+        Studio->bCaptureOnMovement=false;
+        Studio->CaptureSource=SCS_SceneColorHDR;
+        Studio->PrimitiveRenderMode=ESceneCapturePrimitiveRenderMode::PRM_UseShowOnlyList;
+        Studio->ShowOnlyComponent(Mannequin);
+        Studio->ShowFlags.SetAtmosphere(false);
+        Studio->ShowFlags.SetFog(false);
+        Studio->ShowFlags.SetMotionBlur(false);
+        Studio->ShowFlags.SetDynamicShadows(false);
+        Studio->ShowFlags.SetPostProcessing(false);
+        Studio->TextureTarget=Picture;
+        Studio->FOVAngle=17.65f;
+        Studio->RegisterComponent();
+        Studio->SetWorldLocationAndRotation(Origin+FVector(475,0,37),FRotator(-3.85,180,0));
+    }
+    const double Clock=GetWorld()->GetTimeSeconds();
+    const int Id=PC->Hero;
+    if (StageHero==Id && Clock<NextPose && !PC->Spinning) return;
+    // Render only while the menu is visible. Dragging follows the cursor every frame.
+    NextPose=Clock+1./45.;
+    if (StageHero!=Id)
+    {
+        StageHero=Id;
+        Mannequin->Dress(Id,Hue);
+    }
+    const double Facing[]={-19.,12.,-8.,-23.,17.};
+    static_assert(UE_ARRAY_COUNT(Facing)==HeroCount);
+    Mannequin->GetAttachParent()->SetWorldRotation(FRotator(0,Facing[Id]+PC->HeroYaw,0));
+    Mannequin->Pose(nullptr);
+    Studio->CaptureSceneDeferred();
 }
 
 void ARelayHUD::MenuPanel(ARelayPC* PC)
@@ -160,34 +217,35 @@ void ARelayHUD::MenuPanel(ARelayPC* PC)
         DrawTexture(Logo,X*ScaleUI,Y*ScaleUI,480*ScaleUI,150*ScaleUI,0,.222f,1,.556f);
     else Label(TEXT("RIFT  /  RELAY"),X+26,Y+32,54,White);
     Box(X,Y+148,480,1,Fade(Ice,.45f));
-    Label(TEXT("V E R S U S    /    12"),X+16,Y+153,16,Ice);
+    Label(TEXT("V E R S U S    /    13"),X+16,Y+153,16,Ice);
     Label(PC->GetNetMode()==NM_Standalone ? TEXT("ЛОКАЛЬНЫЙ МАТЧ") : PC->HasAuthority()?TEXT("LAN    /    СЕРВЕР"):TEXT("LAN    /    ИГРОК"),X+463,Y+153,15,Pale,1);
     const bool Full=GetWorld()->GetGameViewport() && GetWorld()->GetGameViewport()->IsFullScreenViewport();
-    const FString Captions[]={TEXT("Режим"),TEXT("Арена"),TEXT("Герой"),TEXT("Боты"),Survival(PC->Rule)?TEXT("Побед до конца"):TEXT("Фраги до победы"),
+    const FString Captions[]={TEXT("Режим"),TEXT("Арена"),TEXT("Герой"),TEXT("Боты"),TEXT("Сложность"),Survival(PC->Rule)?TEXT("Побед до конца"):TEXT("Фраги до победы"),
         TEXT("Время"),TEXT("Чувствительность"),TEXT("Экран")};
     const FString Values[]={RuleName(PC->Rule),ArenaName(PC->Arena),Hero(PC->Hero), PC->HasAuthority()?Number(PC->Bots):TEXT("Сервер"),
-        Number(PC->Target),Number(PC->Minutes)+TEXT(" мин"),FString::Printf(TEXT("%.1f"),PC->Sens),Full?TEXT("Весь экран"):TEXT("В окне")};
-    for (int i=0; i<8; ++i)
+        LevelName(PC->Difficulty),Number(PC->Target),Number(PC->Minutes)+TEXT(" мин"),FString::Printf(TEXT("%.1f"),PC->Sens),Full?TEXT("Весь экран"):TEXT("В окне")};
+    static_assert(UE_ARRAY_COUNT(Captions)==MenuRows && UE_ARRAY_COUNT(Values)==MenuRows);
+    for (int i=0; i<MenuRows; ++i)
     {
-        const float Top=Y+180+i*46;
-        const bool Locked=!PC->HasAuthority() && i!=2 && i<6;
+        const float Top=Y+180+i*RowHeight;
+        const bool Locked=!PC->HasAuthority() && i!=2 && i<7;
         const bool Hot=PC->Row==i && !Locked;
-        Box(X,Top,480,43,Hot?Ink(0x154a4b):Steel);
-        if (Hot) Box(X,Top,4,43,Ice);
-        Label(Captions[i],X+16,Top+10,19,Hot?White:Pale);
-        Label(Values[i],X+326,Top+10,19,Locked?Muted:White,.5f);
+        Box(X,Top,480,RowHeight-3,Hot?Ink(0x154a4b):Steel);
+        if (Hot) Box(X,Top,4,RowHeight-3,Ice);
+        Label(Captions[i],X+16,Top+8,19,Hot?White:Pale);
+        Label(Values[i],X+326,Top+8,19,Locked?Muted:White,.5f);
         if (!Locked)
         {
-            Label(TEXT("<"),X+199,Top+7,23,Hot?Ice:Pale,.5f);
-            Label(TEXT(">"),X+455,Top+7,23,Hot?Ice:Pale,.5f);
+            Label(TEXT("<"),X+199,Top+5,23,Hot?Ice:Pale,.5f);
+            Label(TEXT(">"),X+455,Top+5,23,Hot?Ice:Pale,.5f);
         }
     }
-    Box(X,Y+566,480,56,PC->Hover==8?White:Ice);
+    Box(X,Y+566,480,56,PC->Hover==StartButton?White:Ice);
     Label(PC->HasAuthority() ? (PC->bSetup ? TEXT("НАЧАТЬ ЗАНОВО") : TEXT("НАЧАТЬ МАТЧ")) : TEXT("ВЫБРАТЬ ГЕРОЯ"),X+20,Y+580,24,Carbon);
     Label(TEXT("ENTER   >>"),X+460,Y+584,18,Carbon,1);
-    Box(X,Y+634,234,50,PC->Hover==9 && PC->bSetup?Ink(0x254746):Steel);
+    Box(X,Y+634,234,50,PC->Hover==ResumeButton && PC->bSetup?Ink(0x254746):Steel);
     Label(PC->bSetup?TEXT("ПРОДОЛЖИТЬ"):TEXT("W S    /    A D"),X+117,Y+648,19,PC->bSetup?Ice:Pale,.5f);
-    Box(X+243,Y+634,237,50,PC->Hover==10?Ink(0x873727):Steel);
+    Box(X+243,Y+634,237,50,PC->Hover==QuitButton?Ink(0x873727):Steel);
     Label(PC->ConfirmExit?TEXT("ТОЧНО ВЫЙТИ?"):TEXT("ВЫЙТИ ИЗ ИГРЫ"),X+361,Y+648,19,White,.5f);
     Label(TEXT("F1 Меню    H Камера    G Герой    R Перезарядка    Ctrl Присед"),X+240,Y+702,16,Pale,.5f);
 
@@ -197,7 +255,7 @@ void ARelayHUD::MenuPanel(ARelayPC* PC)
         TEXT("Оба дуэлянта наносят на 15% больше урона"),TEXT("Шанс заблокировать выстрел 30% • 4 с")};
     const TCHAR* First[]={TEXT("Быстрые рывки и усиление ножа • 6 с"),TEXT("Двойной урон или две сферы Nova • 5 с"),TEXT("Создаёт управляемую ИИ копию на 16 с"),
         TEXT("Поглощение 30% • скорость −45% • 6 с"),TEXT("Каждое 3-е прямое попадание ×2 • 6 с")};
-    const TCHAR* Second[]={TEXT("Подбрасывает вас и врагов рядом"),TEXT("Броня до 100 и возврат к метке"),TEXT("Перенимает способности врага на 7 с"),
+    const TCHAR* Second[]={TEXT("Подбрасывает вас и врагов рядом"),TEXT("Броня до 100 и возврат к метке"),TEXT("Копирует врага на 10 с • заряд 100%"),
         TEXT("Урон по вам +30% • скорость +45% • 6 с"),TEXT("Один раз спасает от гибели • 7 с")};
     const TCHAR* Powers[][3]={
         {TEXT("Рывок"),TEXT("Форсаж"),TEXT("Ударная волна")},
@@ -213,18 +271,13 @@ void ARelayHUD::MenuPanel(ARelayPC* PC)
     const bool MapFocus=PC->Row==1;
     const float Width=366, L=R-Width;
     const float T=Y+(MapFocus ? 388 : 189);
-    // Keep the map fully visible while changing arenas. Otherwise give the
-    // selected Blender render the space between setup and the ability list.
-    if (Portraits.IsValidIndex(Id) && Portraits[Id])
+    UpdateStage(PC,Hue);
+    if (Screen)
     {
-        auto* Image=Portraits[Id].Get();
-        const float Area=L-X-480;
-        const float Mid=MapFocus ? L+Width*.5f : X+480+Area*.5f;
-        const float Aspect=float(Image->GetSizeX())/Image->GetSizeY();
-        const float Height=MapFocus ? 380.f : FMath::Min(748.f,Area*1.01f/Aspect);
-        const float Span=Height*Aspect;
-        const float Base=MapFocus ? T : Y+382+Height*.5f;
-        const float Floor=Base-.062f*Height;
+        const auto Area=HeroFrame(WUI,HUI,MapFocus);
+        const float Mid=Area.GetCenter().X, Height=Area.GetSize().Y, Span=Area.GetSize().X;
+        const float Base=Area.Max.Y;
+        const float Floor=Base-.077f*Height;
         if (Halo && !MapFocus)
         {
             const float Radius=Span*1.15f;
@@ -240,7 +293,12 @@ void ARelayHUD::MenuPanel(ARelayPC* PC)
             DrawTexture(Stage,(Mid-Span*.47f)*ScaleUI,(Floor-Span*.081f)*ScaleUI,
                 Span*.94f*ScaleUI,Span*.162f*ScaleUI,0,0,1,1,Fade(Hue,.88f));
         }
-        DrawTexture(Image,(Mid-Span*.5f)*ScaleUI,(Base-Height)*ScaleUI,Span*ScaleUI,Height*ScaleUI,0,0,1,1);
+        DrawMaterialSimple(Screen,Area.Min.X*ScaleUI,Area.Min.Y*ScaleUI,Span*ScaleUI,Height*ScaleUI);
+        if (!MapFocus)
+        {
+            Box(Mid-94,Base-2,188,30,Fade(Carbon,.92f));
+            Label(TEXT("ЛКМ    /    ВРАЩАТЬ"),Mid,Base+4,16,PC->Spinning?White:Ice,.5f);
+        }
     }
     const float Top=MapFocus ? T : Y+41;
     Box(L,Top,Width,127,Fade(Carbon,.95f));
@@ -336,16 +394,16 @@ void ARelayHUD::PickupHint(ARelayState* S, ARunner* P, FVector2D Reticle)
         const FVector Point=Token->GetComponentLocation();
         const double Distance=FVector::Dist(Eye,Point);
         if (Distance>2200. || Distance<1.) continue;
-        FVector2D Screen;
-        if (!PlayerOwner->ProjectWorldLocationToScreen(Point,Screen,true)) continue;
-        Screen/=ScaleUI;
+        FVector2D Location2D;
+        if (!PlayerOwner->ProjectWorldLocationToScreen(Point,Location2D,true)) continue;
+        Location2D/=ScaleUI;
         // A distant token should not steal focus from a larger one in front.
         const double Radius=FMath::Clamp(30000./Distance,32.,120.);
-        const double Score=(Screen-Reticle).SizeSquared()/(Radius*Radius);
+        const double Score=(Location2D-Reticle).SizeSquared()/(Radius*Radius);
         if (Score>=BestScore || GetWorld()->LineTraceTestByChannel(Eye,Point,ECC_Visibility,Sight)) continue;
         Focus=i;
         BestScore=Score;
-        At=Screen;
+        At=Location2D;
     }
     if (Focus==INDEX_NONE) return;
     FVector2D Top;
@@ -422,9 +480,11 @@ void ARelayHUD::Overlay(ARelayState* S, ARunner* P)
             if (PlayerOwner->ProjectWorldLocationToScreen(Target->GetActorLocation()+FVector(0,0,Target->HeadOffset()+55.),XY,true))
             {
                 const float Left=XY.X/ScaleUI-30, Top=XY.Y/ScaleUI-4;
-                Box(Left-2,Top-2,64,10,Night);
+                const int Health=FMath::Clamp(Target->HP,0,SuperCap);
+                Box(Left-2,Top-2,64,Health>100 ? 15 : 10,Night);
                 Box(Left,Top,60,6,Deep);
-                Box(Left,Top,.60f*Target->HP,6,Side(0));
+                Box(Left,Top,.60f*FMath::Min(Health,100),6,Side(0));
+                if (Health>100) Box(Left,Top+8,.60f*(Health-100),3,Ink(PickupColors[Heart]));
             }
         }
         if (P->BodyShown)
@@ -568,6 +628,12 @@ void ARelayHUD::Overlay(ARelayState* S, ARunner* P)
         for (int i=0;i<3;++i) Box(X+9+i*42,H-37,40,5,i<P->JackpotHits ? Night : Fade(Night,.23f));
     }
     else Box(X+5,H-34,1.32*P->Charge,4,Sun);
+    if (P->CopyUntil>Now)
+    {
+        const float Top=H-(P->Charge>=100 ? 168 : 132);
+        Box(X-119,Top,238,30,Fade(Night,.94f));
+        Label(FString::Printf(TEXT("КОПИЯ  /  %s    %.1f с"),Hero(P->Hero),P->CopyUntil-Now),X,Top+4,17,Ink(0xff99ca),.5f);
+    }
     if (P->Charge>=100 && P->UltEnd<=Now)
     {
         Box(X-175,H-132,350,32,Fade(Night,.89f));
@@ -685,6 +751,7 @@ void ARelayHUD::DrawHUD()
     WUI = Canvas->SizeX / ScaleUI;
     HUI = Canvas->SizeY / ScaleUI;
     auto* P = Cast<ARunner>(PC->GetPawn());
+    if (!PC->Menu()) StageHero=INDEX_NONE;
     if (PC->Menu()) MenuPanel(PC);
     else if (S->Phase == Lobby || !P) Label(TEXT("ОЖИДАНИЕ ХОСТА   /   G   ГЕРОЙ"),WUI*.5,HUI*.5,26,White,.5f);
     else Overlay(S,P);
@@ -695,6 +762,8 @@ void ARelayHUD::DrawHUD()
     {
         static int Frame=0;
         static double Capture=2.5;
+        // First-person arms are created lazily on the first live tick after BeginMatch.
+        if (Frame==HeroCount*2+4 && P->Gloves) P->Gloves->SetHiddenInGame(true);
         const double Now=GetWorld()->GetTimeSeconds();
         if (Now<Capture || FScreenshotRequest::IsScreenshotRequested()) return;
         Capture=Now+.28;
@@ -710,6 +779,15 @@ void ARelayHUD::DrawHUD()
             else PC->Change(1);
         }
         else if (Frame==HeroCount*2+1)
+        {
+            const auto Area=HeroFrame(WUI,HUI,false);
+            const auto Mid=Area.GetCenter();
+            PC->DragHero(Mid.X,Mid.Y,WUI,HUI,true,true);
+            PC->DragHero(Mid.X+Area.GetSize().X*.72,Mid.Y,WUI,HUI,false,false);
+        }
+        else if (Frame==HeroCount*2+2)
+            FScreenshotRequest::RequestScreenshot(FPaths::ProjectSavedDir()/TEXT("Rotated.png"),true,false);
+        else if (Frame==HeroCount*2+3)
         {
             GetWorld()->GetAuthGameMode<ARelayMode>()->BeginMatch(TDM,HeroCount,50,5,0,0);
             S->SetPhase(Live,300);
@@ -729,8 +807,47 @@ void ARelayHUD::DrawHUD()
             P->Sidearm->SetHiddenInGame(true,true);
             Capture=Now+.8;
         }
-        else if (Frame==HeroCount*2+2)
+        else if (Frame==HeroCount*2+4)
             FScreenshotRequest::RequestScreenshot(FPaths::ProjectSavedDir()/TEXT("Lineup.png"),true,false);
+        else if (Frame<=HeroCount*4+4)
+        {
+            const int Index=(Frame-HeroCount*2-5)/2;
+            if (Frame%2)
+            {
+                P->Sidearm->SetHiddenInGame(false,true);
+                if (P->Gloves) P->Gloves->SetHiddenInGame(false);
+                PC->SetControlRotation(FRotator(0,0,0));
+                P->Hero=Index;
+                const int Tools[]={Eagle,Blade,Pulse,Fan,Orb};
+                P->Rounds[Tools[Index]]=Magazine[Tools[Index]].Size;
+                P->Equip(Tools[Index]);
+                Capture=Now+.5;
+            }
+            else FScreenshotRequest::RequestScreenshot(FPaths::ProjectSavedDir()/FString::Printf(TEXT("Hands%d.png"),Index),true,false);
+        }
+        else if (Frame==HeroCount*4+5)
+        {
+            GetWorld()->GetAuthGameMode<ARelayMode>()->BeginMatch(TDM,1,50,5,2,0);
+            S->SetPhase(Live,300);
+            S->BackAt.Init(S->Now()+60,Items(0).Num());
+            auto* Bot=S->Roster().Last();
+            Bot->Hero=Asher;
+            Bot->ThinkAt=Bot->MoveAt=1.e6f;
+            Bot->SetActorLocation({4657,0,94});
+            Bot->Goal=Bot->GetActorLocation();
+            Bot->GetController()->SetControlRotation(FRotator(0,180,0));
+            P->SetActorLocation({3960,0,94});
+            PC->SetControlRotation(FRotator(-5,0,0));
+            P->Charge=100;
+        }
+        else if (Frame==HeroCount*4+6)
+        {
+            P->Alternative();
+            S->Roster().Last()->Jump();
+            Capture=Now+.40;
+        }
+        else if (Frame==HeroCount*4+7)
+            FScreenshotRequest::RequestScreenshot(FPaths::ProjectSavedDir()/TEXT("Borrow.png"),true,false);
         else FPlatformMisc::RequestExit(false);
         ++Frame;
         return;
@@ -911,8 +1028,8 @@ void ARelayHUD::DrawHUD()
             else
             {
                 auto* Bot=S->Roster().Last();
-                if (Frame==19) { Bot->HP=58; Bot->Side=P->Side; }
-                if (Frame==21) Bot->Side=1-P->Side;
+                if (Frame==19) { Bot->HP=200; Bot->Side=P->Side; }
+                if (Frame==21) { Bot->HP=58; Bot->Armor=0; Bot->Side=1-P->Side; }
                 if (Frame==23) Bot->Hit(38,P);
                 if (Frame==25)
                 {
@@ -1080,9 +1197,9 @@ void ARelayHUD::DrawHUD()
                     Pilot->ThinkAt=Pilot->MoveAt=1.e6f;
                     Pilot->Goal=Pilot->GetActorLocation();
                 }
-                Pilots[1]->Hit(200,P,false,false,DamageKind::Shot,{Orb,false});
-                Pilots[2]->Hit(200,Pilots[3],false,false,DamageKind::Shot,{Pulse,true});
-                Pilots[5]->Hit(200,P,true,true,DamageKind::Shot,{Eagle,true});
+                Pilots[1]->Hit(200,P,false,DamageKind::Shot,{Orb,false});
+                Pilots[2]->Hit(200,Pilots[3],false,DamageKind::Shot,{Pulse,true});
+                Pilots[5]->Hit(200,P,true,DamageKind::Shot,{Eagle,true});
                 P->Rounds[Eagle]=2;
                 P->Reload();
                 NextShot=Time+.49;

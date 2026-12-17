@@ -39,11 +39,6 @@ void ARunner::BuildModel()
     Put(ReloadClip,0,{0,0,-1},{6.4,4.9,1.8},Gold);
     Put(ReloadClip,0,{-3.1,0,-5},{.6,2,6},Light,Zero,true);
     Put(ReloadClip,0,{0,0,-13},{7.4,5.8,2},Black);
-    Put(Loader,1,{-2,-3,-12},{12,10,12},Black);
-    for (int i=0;i<3;++i)
-        Put(Loader,1,{-4,0.,-8.-2.4*i},{3,8,2.7},Metal,FRotator(-5,12,0));
-    Put(Loader,1,{-10,-8,-22},{30,11,12},Metal,FRotator(46,27,0));
-    Put(Loader,2,{-5,-5,-16},{12,12,3},Gold,FRotator(-37,27,0));
     Loader->SetVisibility(false,true);
     Body=NewObject<UChampionBody>(this);
     Body->SetupAttachment(Model);
@@ -76,9 +71,6 @@ void ARunner::BuildModel()
     }
     // The starter has its own short, one-handed silhouette and a luminous split crest.
     const auto Alloy=Ink(0x9caec2), Trim=Ink(0xff912e);
-    Put(Sidearm,1,{-16,4,-12},{34,10,12},Metal,FRotator(32,-12,0));
-    Put(Sidearm,2,{-9,2,-8},{11,11,4},Trim,FRotator(53,-12,0));
-    Put(Sidearm,1,{-5,1,-6},{13,10,12},Black,FRotator(32,0,0));
     Put(Sidearm,0,{-4,0,-6},{7,5,14},Metal,FRotator(-13,0,0));
     Put(Sidearm,0,{3,0,-1},{24,5.2,4.2},Black);
     Put(Sidearm,0,{4,0,2.1},{26,5.8,4.6},Alloy);
@@ -98,23 +90,8 @@ void ARunner::BuildModel()
         for (int j=0;j<3;++j) Put(Sidearm,0,{-4.+1.45*j,Sign*3.,2.3},{.62,.42,3.75},Trim,FRotator(-21,0,0));
     }
     SideFlash=Put(Sidearm,1,{22,0,2},{14,8,8},Ink(0xffae41)*5,Zero,true);
-    // Gloved hands stay with the camera. Weapon geometry is shared with the arena.
-    Put(Hand,1,{-22,4,-11},{24,10,12},Metal,FRotator(23,-16,0));
-    Put(Hand,1,{-12,0,-7},{12,10,10},Black);
-    Put(SupportArm,1,{-7,-10,-13},{28,11,12},Metal,FRotator(18,24,0));
-    Put(SupportArm,2,{2,-6,-10},{11,11,4},Gold,FRotator(68,23,0));
-    Put(SupportArm,1,{8,-3,-8},{14,10,10},Black);
-    for (int j=0;j<4;++j)
-        Put(SupportArm,1,{4.8+j*2.4,-6,-5},{2.7,4,8},Metal,FRotator(-8,0,8));
     Flash=Put(Hand,1,{33,0,3},{16,7,7},Light,Zero,true);
-    // Wrist, glove, fingers and a faceted blade share a pivot at the palm.
-    Forearm=Put(Edge,1,{},{32,11,11},Metal);
-    Cuff=Put(Edge,2,{},{11,11,3.8},Gold);
-    Put(Edge,1,{-2,1,-1},{13,11,14},Black,FRotator(15,-7,0));
     Put(Edge,2,{0,0,-1},{4.6,4.6,18},Metal);
-    for (int i=0;i<4;++i)
-        Put(Edge,1,{2,-2.,3.-i*2.35},{6,5.5,2.7},Metal,FRotator(-9,-12,0));
-    Put(Edge,1,{-.7,-3,2.5},{8,4,4},Metal,FRotator(22,-12,-12));
     Put(Edge,0,{0,0,6},{7,8,1.6},Gold);
     Put(Edge,0,{0,0,16.5},{2.4,4.4,19.5},Metal);
     Put(Edge,0,{0,-2.1,16.5},{2.55,.75,19.4},Shell);
@@ -242,7 +219,11 @@ void ARunner::Animate(float Dt)
         Body->Dress(Hero,Color);
         LastPaint = Paint;
     }
-    if (!Show) return;
+    if (!Show)
+    {
+        if (Gloves && Gloves->IsVisible()) Gloves->SetVisibility(false);
+        return;
+    }
     const float Flinch=Alive ? FMath::Sin(PI*FMath::Sqrt(1-Stagger))*Stagger : 0;
     const float Fall=FMath::SmoothStep(0.f,.80f,Collapse);
     const float Scale=1-.99f*FMath::SmoothStep(.60f,1.f,Collapse);
@@ -281,13 +262,14 @@ void ARunner::Animate(float Dt)
     float Run = FMath::Min(1.f,float(GetVelocity().Size2D()/RunSpeed));
     Step += Dt*Run*17;
     float Swing = FMath::Sin(Step)*Run;
-    if (!FirstPerson) Body->Pose(*this,Run,Step,Tilt,Kick);
+    if (Gloves && !FirstPerson && Gloves->IsVisible()) Gloves->SetVisibility(false);
+    if (!FirstPerson) Body->Pose(this,Run,Step,Tilt,Kick);
     Kick = FMath::Max(0.f,Kick - Dt*7.5f);
     if (PistolOut)
     {
         const double Lift=ShotKit==Eagle ? Kick*Kick : 0.;
         Sidearm->SetRelativeTransform(FTransform(FRotator(2+15*Lift-48*Dip,-4+12*Dip,3+Swing*2+19*Dip),
-            FVector(34-4.8*Lift-7*Dip,12+.52*Swing+6*Dip,-13+1.6*Lift+.54*FMath::Abs(Swing)-26*Dip)));
+            FVector(38-4.8*Lift-7*Dip,13+.52*Swing+6*Dip,-11.8+1.6*Lift+.54*FMath::Abs(Swing)-26*Dip)));
     }
     if (BladeOut)
     {
@@ -295,18 +277,9 @@ void ARunner::Animate(float Dt)
         const double Lift=FMath::Clamp(GetVelocity().Z/740.,-1.,1.);
         const auto Wrist=FRotator(-8-13*Wind-42*Reach+34*Cut+35*Dip+16*Pull-69*Strike,
             -7+18*Wind-34*Cut+12*Pull-7*Strike,12+Bob*2+21*Wind-44*Reach-24*Cut+16*Dip-51*Strike);
-        const FVector Palm(39-4*Wind+13*Reach-5*Dip-11*Pull+24*Strike,17+1.15*Bob+5*Wind-32*Cut+8*Dip+6*Pull-9*Strike,
-            -18+.75*FMath::Abs(Bob)-1.9*Lift+9*Wind+10*Reach-3*Cut-46*Dip-3*Pull+9*Strike);
+        const FVector Palm(39-4*Wind+13*Reach-5*Dip-11*Pull+17*Strike,17+1.15*Bob+5*Wind-32*Cut+8*Dip+6*Pull-6*Strike,
+            -16+.75*FMath::Abs(Bob)-1.9*Lift+9*Wind+10*Reach-3*Cut-46*Dip-3*Pull+5*Strike);
         Edge->SetRelativeTransform(FTransform(Wrist,Palm));
-        // The elbow stays low on the right while the wrist rolls through the cut.
-        const FVector Elbow=Wrist.UnrotateVector(FVector(15,26,-32-44*Dip)-Palm);
-        const FVector Glove(-2,1,-1);
-        const FVector Arm=Elbow-Glove;
-        Forearm->SetRelativeTransform(FTransform(Arm.Rotation(),Glove+.49*Arm,
-            FVector((Arm.Size()+4.)/100.,.115,.115)));
-        FRotator Band=Arm.Rotation();
-        Band.Pitch-=90.;
-        Cuff->SetRelativeLocationAndRotation(Glove+Arm.GetSafeNormal()*8.5,Band);
     }
     if (Local)
     {
@@ -341,5 +314,23 @@ void ARunner::Animate(float Dt)
             Loader->SetRelativeLocationAndRotation(Origin+Rotation.RotateVector(Socket)+Offset,
                 Rotation+FRotator(12*(1-Slide),0,-20*(1-Slide)));
         }
+    }
+    if (FirstPerson)
+    {
+        if (!Gloves)
+        {
+            Gloves=NewObject<UChampionBody>(this);
+            Gloves->SetupAttachment(Eyes);
+            Gloves->Initialize();
+            Gloves->SetOwnerNoSee(false);
+            Gloves->SetOnlyOwnerSee(true);
+            Gloves->SetCastShadow(false);
+            Gloves->RegisterComponent();
+        }
+        const uint32 Hues[]={0x04b8cd,0xad75fa,0x02d6d7,0xc74227,0x87ed36};
+        static_assert(UE_ARRAY_COUNT(Hues)==HeroCount);
+        Gloves->Dress(Hero,Teams(S->Rule) ? Relay::Side(Side) : Ink(Hues[Hero]));
+        if (!Gloves->IsVisible()) Gloves->SetVisibility(true);
+        Gloves->PoseGloves(*this,Inserting);
     }
 }

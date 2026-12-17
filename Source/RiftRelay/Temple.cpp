@@ -105,15 +105,17 @@ void FRelayCourt::BuildTemple()
     {
         const auto Paint=S<0 ? Ochre : Jade;
         // The high invisible section also keeps launch-pad jumps in bounds.
-        Add({S*4900.,0,355},{200,7020,710},Dune,true);
-        Add({0,S*3500.,355},{9800,200,710},Dune,true);
-        Add({S*4950.,0,1650},{300,7100,3300},1,true);
-        Add({0,S*3550.,1650},{10000,300,3300},1,true);
+        // Keep the solid face within 14 cm of the deepest ornament, including
+        // above jump height. The old 148 cm recess could hide a whole player.
+        Add({S*4900.,0,355},{400,7020,710},Dune,true);
+        Add({0,S*3500.,355},{9800,240,710},Dune,true);
+        Add({S*4950.,0,1650},{500,7100,3300},1,true);
+        Add({0,S*3550.,1650},{10000,340,3300},1,true);
         for (double Z : {94.,606.,716.})
         {
             const double H=Z==94 ? 188 : Z==606 ? 72 : 54;
             const auto Color=Z==94 ? Lapis : Z==606 ? Paint : Limestone;
-            Add({S*4890.,0,Z},{244,6910,H},Color);
+            Add({S*4820.,0,Z},{252,6910,H},Color);
             Add({0,S*3490.,Z},{9680,244,H},Color);
         }
         // Tall cartouches on the end walls. The ankh and twin chevrons
@@ -121,20 +123,20 @@ void FRelayCourt::BuildTemple()
         for (int J=-3; J<=3; ++J)
         {
             const double Y=J*941.;
-            Add({S*4760.,Y,402},{94,446,475},Basalt);
-            Add({S*4707.,Y,398},{22,421,442},Paint);
+            Add({S*4701.,Y,402},{10,446,475},Basalt);
+            Add({S*4697.,Y,398},{8,421,442},Paint);
             for (int V : {-1,1})
-                Add({S*4685.,Y+V*187,398},{30,12,414},Sun);
+                Add({S*4691.,Y+V*187,398},{6,12,414},Sun);
             if (S<0)
             {
-                Add({-4680,Y,486},{30,138,169},Sun,false,Flat,Ball);
-                Add({-4668,Y,486},{32,89,116},Paint,false,Flat,Ball);
-                Add({-4677,Y,323},{37,33,203},Sun);
-                Add({-4676,Y,395},{38,225,32},Sun);
+                Add({-4692,Y,486},{10,138,169},Sun,false,Flat,Ball);
+                Add({-4690,Y,486},{9,89,116},Paint,false,Flat,Ball);
+                Add({-4691,Y,323},{8,33,203},Sun);
+                Add({-4692,Y,395},{7,225,32},Sun);
             }
             else for (int V : {-1,1})
                 for (int K : {0,1,2})
-                    Add({4677,Y+V*66,290.+K*99},{25,153,30},Sun,false,FRotator(0,0,-V*24));
+                    Add({4692,Y+V*66,290.+K*99},{10,153,30},Sun,false,FRotator(0,0,-V*24));
         }
         for (int V : {-1,1})
         {
@@ -146,9 +148,9 @@ void FRelayCourt::BuildTemple()
             Column(S*3230.,V*546.,1050,224);
             Column(S*3230.,V*1590.,810,247);
             Add({S*3230.,V*1068.,809},{290,1292,117},Lapis,true);
-            Add({S*3230.,V*1068.,886},{320,1325,40},Sun);
-            Add({S*3230.,V*1068.,948},{350,1350,90},Limestone);
-            Add({S*3230.,V*1068.,1026},{330,1330,67},Paint);
+            Add({S*3230.,V*1068.,886},{320,1325,40},Sun,true);
+            Add({S*3230.,V*1068.,948},{350,1350,90},Limestone,true);
+            Add({S*3230.,V*1068.,1026},{330,1330,67},Paint,true);
             Add({S*2940.,V*2770.,139},{515,404,278},Dune,true);
             Add({S*2940.,V*2770.,259},{541,429,35},Lapis);
             Add({S*2940.,V*2770.,239},{532,423,12},Sun);
@@ -181,8 +183,8 @@ void FRelayCourt::BuildTemple()
             }
         }
         Add({S*3230.,0,1051},{340,1440,158},Dune,true);
-        Add({S*3230.,0,1124},{376,1540,51},Lapis);
-        Add({S*3230.,0,1164},{419,1590,45},Sun);
+        Add({S*3230.,0,1124},{376,1540,51},Lapis,true);
+        Add({S*3230.,0,1164},{419,1590,45},Sun,true);
         for (int V : {-1,1})
         {
             const double X=S*3230.+V*179;

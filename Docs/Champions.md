@@ -18,10 +18,10 @@
 2. Выполните в PowerShell из корня проекта следующую команду. Если Blender установлен в другой папке, укажите свой путь.
 
 ```powershell
-& "C:\Program Files\Blender Foundation\Blender 5.3\blender.exe" -b --factory-startup -P Tools/Champions.py -- export render
+& "C:\Program Files\Blender Foundation\Blender 5.3\blender.exe" -b --factory-startup -P Tools/Champions.py -- export
 ```
 
-3. Временные FBX появятся в `Saved/Champions`, прозрачные рендеры для меню — в `Content/UI`. Флаг `render` ставит героев в разные позы только на время съёмки. Для быстрого просмотра одного бойца можно передать `-- draft Kite`. Отдельный режим `-- build` заново создаёт и **перезаписывает** исходную сцену по коду [Champions.py](../Tools/Champions.py). Используйте его только при редактировании генератора.
+3. Временные FBX появятся в `Saved/Champions`. Меню игры показывает модель в реальном времени. Дополнительный флаг `render` сохраняет отдельно студийные рендеры в `Content/UI`. Для быстрого просмотра одного бойца можно передать `-- draft Kite`. Отдельный режим `-- build` заново создаёт и **перезаписывает** исходную сцену по коду [Champions.py](../Tools/Champions.py). Используйте его только при редактировании генератора.
 4. После изменения сетки или материалов импортируйте FBX через [ImportChampions.py](../Tools/ImportChampions.py). Команда использует встроенные плагины Unreal Engine 5.9 и общий скелет.
 
 ```powershell
@@ -29,10 +29,12 @@ $engine = "$env:USERPROFILE\Epic Games\UE_5.9\Engine"
 & "$engine\Binaries\Win64\UnrealEditor-Cmd.exe" "$PWD\RiftRelay.uproject" -run=PythonScript "-script=$PWD\Tools\ImportChampions.py" "-EnablePlugins=PythonScriptPlugin,EditorScriptingUtilities" "-ini:Engine:[ConsoleVariables]:Interchange.FeatureFlags.Import.FBX=False" -nullrhi -NoSound -unattended -NoLiveCoding
 ```
 
-5. Сверьте изменения в Git. В репозитории хранятся сцена, модели и материал из `Content/Effects/Champions`, рендеры и скрипты. Проверьте проект командами `.\Play.bat build` и `.\Play.bat test`. Для проверки меню и всех моделей запустите игру с параметром `-RRHeroPreview`. В `Saved` появятся пять кадров Hero0–Hero4 и общий кадр Lineup.
+5. Сверьте изменения в Git. В репозитории хранятся сцена, модели и материал из `Content/Effects/Champions`, рендеры и скрипты. Проверьте проект командами `.\Play.bat build` и `.\Play.bat test`. Для проверки меню и всех моделей запустите игру с параметром `-RRHeroPreview`. В `Saved` появятся кадры Hero0–Hero4, Rotated (поворот), Lineup (общий план), Hands0–Hands4 (вид от первого лица) и Borrow (Twin в облике Asher).
 
 ## Как это работает
 
 У каждого героя одна секция сетки и общий материал M_Enamel. Экспортёр переносит цвет материала и код покрытия в два UV-канала временной копии сетки. Параметр Signal отвечает за цвет команды, попадания и активные эффекты. Отдельные поверхности сохраняют базовую расцветку героя.
 
-[ChampionBody.cpp](../Source/RiftRelay/ChampionBody.cpp) управляет 16 костями. Положение кистей и стоп вычисляется относительно текущей позы. Видимые части костюма не участвуют в проверке попаданий. Камера от первого лица использует отдельные руки и анимации. При копировании героя за Twin внешний вид меняется вместе с игровым состоянием.
+[ChampionBody.cpp](../Source/RiftRelay/ChampionBody.cpp) управляет 16 костями. Положение кистей и стоп вычисляется относительно текущей позы. Видимые части костюма не участвуют в проверке попаданий. Камера от первого лица показывает руки той же модели. Кисти следуют за рукоятью, цевьём и магазином. При копировании героя за Twin внешний вид меняется вместе с игровым состоянием.
+
+[Overlay.cpp](../Source/RiftRelay/Overlay.cpp) создаёт локальную модель для меню и снимает её через SceneCapture2D. В матче при закрытом меню захват отключён. Материал M_Stage отвечает за прозрачность и цвет изображения. Чтобы пересобрать только этот материал, в команде импорта замените имя скрипта на [BuildPreview.py](../Tools/BuildPreview.py).

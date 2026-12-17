@@ -16,9 +16,12 @@ class UChampionBody final : public UPoseableMeshComponent
 public:
     void Initialize();
     void Dress(int Index, const FLinearColor& Signal);
-    void Pose(const ARunner& Pilot, float Run, float Phase, float Reload, float Kickback);
+    // A null pilot poses the display rig instead of a live weapon stance.
+    void Pose(const ARunner* Pilot, float Run=0, float Phase=0, float Reload=0, float Kickback=0);
+    void PoseGloves(const ARunner& Pilot,bool Loading);
 
 private:
+    void ApplyPose(const FTransform* P);
     UPROPERTY(Transient) TArray<TObjectPtr<USkeletalMesh>> Suits;
     UPROPERTY(Transient) TObjectPtr<UMaterialInstanceDynamic> Paint;
     TArray<FTransform> Rest;

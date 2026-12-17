@@ -36,6 +36,22 @@ bool ARelayPC::InputKey(const FInputKeyEventArgs& Args)
         if (Args.Event == IE_Pressed) MenuRequested = true;
         return true;
     }
+    // Slate caches the cursor at each button event. Sampling the down position
+    // in PlayerTick instead can turn an entire fast drag into a click at its end.
+    if (Args.Key==EKeys::LeftMouseButton && Args.Viewport && bShowMouseCursor && Menu())
+    {
+        const bool Down=Args.Event==IE_Pressed || Args.Event==IE_DoubleClick;
+        if (Down || (Spinning && Args.Event==IE_Released))
+        {
+            FIntPoint Pos;
+            Args.Viewport->GetMousePos(Pos,true);
+            const auto Size=Args.Viewport->GetSizeXY();
+            const float Scale=FMath::Min(Size.Y/800.f,Size.X/1170.f);
+            if (Scale>0 && DragHero(Pos.X/Scale,Pos.Y/Scale,Size.X/Scale,Size.Y/Scale,Down,Down))
+                return true;
+            if (!Down) Spinning=false;
+        }
+    }
     if (Args.Event==IE_Pressed && (Args.Key==EKeys::A || Args.Key==EKeys::D))
         LastStrafe=Args.Key==EKeys::A ? -1 : 1;
     return Super::InputKey(Args);
@@ -44,6 +60,7 @@ bool ARelayPC::InputKey(const FInputKeyEventArgs& Args)
 void ARelayPC::FlushPressedKeys()
 {
     Super::FlushPressedKeys();
+    Spinning=false;
     LastStrafe=0;
     if (auto* P = Cast<ARunner>(GetPawn()))
     {
@@ -68,7 +85,7 @@ void ARelayPC::MouseMode()
 
 void ARelayPC::Change(int Dir)
 {
-    if (!HasAuthority() && Row != 2 && Row < 6) return;
+    if (!HasAuthority() && Row != 2 && Row < 7) return;
     switch (Row)
     {
         case 0:
@@ -77,15 +94,43 @@ void ARelayPC::Change(int Dir)
             Minutes = Survival(Rule) ? 2 : 5;
             break;
         case 1: Arena = (Arena+5+Dir)%5; break;
-        case 2: Hero = (Hero + HeroCount + Dir) % HeroCount; break;
+        case 2: HeroYaw=0; Hero = (Hero + HeroCount + Dir) % HeroCount; break;
         case 3: Bots = (Bots + 10 + Dir) % 10; break;
-        case 4: Target = FMath::Clamp(Target + Dir, 1, 50); break;
-        case 5: Minutes = FMath::Clamp(Minutes + Dir, 1, 15); break;
-        case 6: Sens = FMath::Clamp(Sens + 0.1f*Dir, .2f, 4.f); break;
-        case 7:
+        case 4: Difficulty=(Difficulty+Levels+Dir)%Levels; break;
+        case 5: Target = FMath::Clamp(Target + Dir, 1, 50); break;
+        case 6: Minutes = FMath::Clamp(Minutes + Dir, 1, 15); break;
+        case 7: Sens = FMath::Clamp(Sens + 0.1f*Dir, .2f, 4.f); break;
+        case 8:
             ConsoleCommand(TEXT("TOGGLE_FULLSCREEN"));
             break;
     }
+}
+
+FBox2D Relay::HeroFrame(float W,float H,bool MapFocus)
+{
+    const float Free=W-942.f;
+    const float Mid=MapFocus ? W-231 : 528+Free*.5f;
+    const float Height=MapFocus ? 374.f : FMath::Min(708.f,Free*1.52f);
+    const float Span=Height*2.f/3.f;
+    const float Base=MapFocus ? H*.5f+16 : H*.5f-14+Height*.5f;
+    return FBox2D({Mid-Span*.5f,Base-Height},{Mid+Span*.5f,Base});
+}
+
+bool ARelayPC::DragHero(float X,float Y,float W,float H,bool Pressed,bool Held)
+{
+    const FBox2D Area=HeroFrame(W,H,Row==1);
+    if (Pressed && Area.IsInside({X,Y}))
+    {
+        Spinning=true;
+        ConfirmExit=false;
+    }
+    const bool Drag=Spinning;
+    if (Drag && !Pressed)
+        HeroYaw=FRotator::NormalizeAxis(HeroYaw-(X-LastX)*240.f/Area.GetSize().X);
+    if (!Held) Spinning=false;
+    LastX=X;
+    LastY=Y;
+    return Drag;
 }
 
 void ARelayPC::MenuInput()
@@ -101,37 +146,39 @@ void ARelayPC::MenuInput()
     {
         MouseX = MX/Scale - 48;
         MouseY = (MY-H*.5f)/Scale + 372;
+        const bool Moved=MX/Scale!=LastX || MY/Scale!=LastY;
+        if (DragHero(MX/Scale,MY/Scale,W/Scale,H/Scale,false,Spinning)) return;
         if (MouseX>=0 && MouseX<480)
         {
-            if (MouseY>=180 && MouseY<548) Hover = int((MouseY-180)/46);
-            if (MouseY>=566 && MouseY<622) Hover = 8;
-            if (MouseY>=634 && MouseY<684) Hover = MouseX<240 ? 9 : 10;
+            if (MouseY>=180 && MouseY<180+MenuRows*RowHeight) Hover = int((MouseY-180)/RowHeight);
+            if (MouseY>=566 && MouseY<622) Hover = StartButton;
+            if (MouseY>=634 && MouseY<684) Hover = MouseX<240 ? ResumeButton : QuitButton;
         }
-        if (Hover>=0 && Hover<8 && (Click || Back || MX!=LastX || MY!=LastY)) Row=Hover;
-        LastX=MX; LastY=MY;
+        if (Hover>=0 && Hover<MenuRows && (Click || Back || Moved || Press(EKeys::MouseScrollUp) || Press(EKeys::MouseScrollDown))) Row=Hover;
     }
-    if (Click && Hover==10)
+    else Spinning=false;
+    if (Click && Hover==QuitButton)
     {
         if (ConfirmExit) UKismetSystemLibrary::QuitGame(this,this,EQuitPreference::Quit,false);
         ConfirmExit=true;
         return;
     }
-    if (Click || Back || Hover!=10) ConfirmExit=false;
-    if (Press(EKeys::Up) || Press(EKeys::W)) Row = (Row + 7) % 8;
-    if (Press(EKeys::Down) || Press(EKeys::S)) Row = (Row + 1) % 8;
+    if (Click || Back || Hover!=QuitButton) ConfirmExit=false;
+    if (Press(EKeys::Up) || Press(EKeys::W)) Row = (Row + MenuRows-1) % MenuRows;
+    if (Press(EKeys::Down) || Press(EKeys::S)) Row = (Row + 1) % MenuRows;
     if (Press(EKeys::Left) || Press(EKeys::A)) Change(-1);
     if (Press(EKeys::Right) || Press(EKeys::D)) Change(1);
-    if (Hover>=0 && Hover<8)
+    if (Hover>=0 && Hover<MenuRows)
     {
         if (Click || Back) Change(Back || MouseX<246 ? -1 : 1);
         if (Press(EKeys::MouseScrollUp)) Change(1);
         if (Press(EKeys::MouseScrollDown)) Change(-1);
     }
-    const bool Start = (Press(EKeys::Enter) && !IsInputKeyDown(EKeys::LeftAlt) && !IsInputKeyDown(EKeys::RightAlt)) || (Click && Hover==8);
-    if (Start || (Click && Hover==9 && bSetup))
+    const bool Start = (Press(EKeys::Enter) && !IsInputKeyDown(EKeys::LeftAlt) && !IsInputKeyDown(EKeys::RightAlt)) || (Click && Hover==StartButton);
+    if (Start || (Click && Hover==ResumeButton && bSetup))
     {
         if (Start && HasAuthority())
-            GetWorld()->GetAuthGameMode<ARelayMode>()->BeginMatch(Rule,Bots,Target,Minutes,Hero,Arena);
+            GetWorld()->GetAuthGameMode<ARelayMode>()->BeginMatch(Rule,Bots,Target,Minutes,Hero,Arena,Difficulty);
         else if (Start)
         {
             if (auto* P=Cast<ARunner>(GetPawn())) P->ChooseHero(Hero);
@@ -204,7 +251,8 @@ void ARelayPC::PlayerTick(float Delta)
         if (bSetup)
         {
             Hero=P->NextHero;
-            if (!HasAuthority()) { Rule=S->Rule; Arena=S->Arena; Target=S->Target; Minutes=S->Minutes; Row=2; }
+            HeroYaw=0;
+            if (!HasAuthority()) { Difficulty=S->Difficulty; Rule=S->Rule; Arena=S->Arena; Target=S->Target; Minutes=S->Minutes; Row=2; }
         }
         MouseMode();
         return;
@@ -596,6 +644,7 @@ void ARunner::GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& OutLifetimeP
     DOREPLIFETIME(ARunner, Charge);
     DOREPLIFETIME(ARunner, SkillAt);
     DOREPLIFETIME(ARunner, UltEnd);
+    DOREPLIFETIME(ARunner, CopyUntil);
     DOREPLIFETIME(ARunner, AuraUntil);
     DOREPLIFETIME_CONDITION(ARunner, JackpotHits, COND_OwnerOnly);
     DOREPLIFETIME_CONDITION(ARunner, DuelOpponent, COND_OwnerOnly);
@@ -820,19 +869,32 @@ void ARunner::ChooseHero_Implementation(int32 Choice)
     NotifyPilot(3, Choice);
 }
 
-void ARunner::ClearPower()
+// Borrowing the loadout and spending its one charge have independent clocks.
+void ARunner::EndUltimate()
 {
-    if (PowerMode==2 && Hero!=2)
-    {
-        Hero=2;
-        AuraUntil=0;
-        Rounds=MoveTemp(SavedRounds);
-        Equip(SavedKit);
-        SkillAt=AnchorUntil=0;
-    }
     UltEnd=0;
     PowerMode=0;
     JackpotHits=0;
+}
+
+void ARunner::UpdatePowers(float Clock)
+{
+    if (CopyUntil>0 && Clock>=CopyUntil) ClearPower();
+    else if (PowerMode && Clock>=UltEnd) EndUltimate();
+}
+
+void ARunner::ClearPower()
+{
+    EndUltimate();
+    if (CopyUntil<=0) return;
+    EndDuel();
+    Hero=2;
+    CopyUntil=0;
+    Charge=0;
+    AuraUntil=SkillAt=AnchorUntil=0;
+    Rounds=MoveTemp(SavedRounds);
+    Equip(SavedKit);
+    ForceNetUpdate();
 }
 
 void ARunner::RemoveCopy()
@@ -846,6 +908,7 @@ void ARunner::RemoveCopy()
 void ARunner::Alternative_Implementation()
 {
     auto* S=GetWorld()->GetGameState<ARelayState>();
+    UpdatePowers(S->Now());
     if (!Active() || Replica || Charge<100 || PowerMode) return;
     const float Clock=S->Now();
     const auto Here=GetActorLocation();
@@ -889,8 +952,11 @@ void ARunner::Alternative_Implementation()
         Rounds=Mark->Rounds;
         Equip(Mark->Kit);
         SkillAt=AnchorUntil=0;
-        PowerMode=2;
-        UltEnd=Clock+7;
+        CopyUntil=Clock+CopySeconds;
+        Charge=100;
+        ForceNetUpdate();
+        Effect(Here,Here,Power);
+        return;
     }
     else if (Hero==0)
     {
@@ -904,7 +970,7 @@ void ARunner::Alternative_Implementation()
             Sight.AddIgnoredActor(P);
             if (GetWorld()->LineTraceTestByChannel(Here,P->GetActorLocation(),ECC_Visibility,Sight)) continue;
             P->LaunchCharacter(Gap.GetSafeNormal2D()*1750+FVector(0,0,920),true,true);
-            P->Hit(45,this,false,false,DamageKind::Other,{WaveKill,true});
+            P->Hit(45,this,false,DamageKind::Other,{WaveKill,true});
         }
         LaunchCharacter(FVector(0,0,1320),false,true);
     }
@@ -914,7 +980,9 @@ void ARunner::Alternative_Implementation()
         AnchorUntil=SkillAt=0;
         Armor=FMath::Max(Armor,100);
     }
+    if (CopyUntil>0 && UltEnd>CopyUntil) UltEnd=CopyUntil;
     Charge=0;
+    ForceNetUpdate();
     Effect(GetActorLocation(),GetActorLocation(),6);
 }
 
@@ -922,6 +990,7 @@ void ARunner::Ability_Implementation(bool Ult)
 {
     if (!Active() || Replica) return;
     const float Clock = GetWorld()->GetGameState<ARelayState>()->Now();
+    UpdatePowers(Clock);
     if (Ult)
     {
         if (Charge < 100 || Clock < UltEnd) return;
@@ -948,6 +1017,7 @@ void ARunner::Ability_Implementation(bool Ult)
         JackpotHits=0;
         PowerMode=Hero==Asher ? AsherGuard : Hero==RollHero ? Jackpot : 1;
         UltEnd=Clock+(Hero==Asher ? AsherDuration : Hero==2 ? 16 : Hero==1 ? 5 : 6);
+        if (CopyUntil>0 && UltEnd>CopyUntil) UltEnd=CopyUntil;
         if (Hero!=Asher && Hero!=RollHero) SkillAt=0;
         ForceNetUpdate();
         Effect(GetActorLocation(),GetActorLocation(),6);
@@ -1023,7 +1093,7 @@ void ARunner::Tick(float Dt)
             RemoveCopy();
             return;
         }
-        if (PowerMode && S->Now()>=UltEnd) ClearPower();
+        UpdatePowers(S->Now());
         if (ReloadEnd>0 && S->Now()>=ReloadEnd)
         {
             if (HP>0 && Owns(Kit)) Rounds[Kit]=Magazine[Kit].Size;

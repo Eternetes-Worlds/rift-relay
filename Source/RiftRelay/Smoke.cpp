@@ -116,6 +116,20 @@ void ARelayState::TestTick()
         }
         case 1:
         {
+            Expect(A->HP==100 && A->Armor==50 && B->HP==100 && B->Armor==50,TEXT("pilots and bots spawn with 100 HP and 50 AP"));
+            if (Arena==0)
+            {
+                for (int Sign : {-1,1})
+                for (double Height : {94.,350.,580.})
+                {
+                    FHitResult Wall;
+                    const FVector Start(Sign*4440.,0,Height), End(Sign*4820.,0,Height);
+                    Expect(GetWorld()->SweepSingleByChannel(Wall,Start,End,FQuat::Identity,ECC_Pawn,
+                        FCollisionShape::MakeCapsule(40,90),FCollisionQueryParams(SCENE_QUERY_STAT(TempleWall),false,A))
+                        && FMath::Abs(Wall.Location.X)<=4661 && FMath::Abs(Wall.Location.X)>=4659,
+                        TEXT("Temple relief cannot conceal grounded or airborne players"));
+                }
+            }
             Expect(Phase == Live && A->GetActorLocation().Z > 60 && A->GetActorLocation().Z < 115,TEXT("spawn and floor"));
             FHitResult Floor;
             Expect(GetWorld()->LineTraceSingleByChannel(Floor,FVector(1300,0,500),FVector(1300,0,-200),ECC_Visibility),TEXT("court collision"));
@@ -279,16 +293,67 @@ void ARelayState::TestTick()
             Expect(!A->AimTarget(Point),TEXT("aim off target"));
             A->GetController()->SetControlRotation(FRotator(-23,0,0));
             A->Select(Blade);
+            B->Charge=31;
             A->Alternative();
-            Expect(A->Hero==B->Hero && A->Charge==0 && A->UltEnd>Now(),TEXT("Twin borrow"));
+            Expect(A->Hero==B->Hero && A->Charge==100 && B->Charge==31 && !A->UltEnd &&
+                FMath::IsNearlyEqual(A->CopyUntil-Now(),10.f,.01f),TEXT("Twin copies with a separate full charge for 10 s"));
+            A->Ability(true);
+            const float End=A->UltEnd;
+            A->Alternative();
+            Expect(End>Now() && End<A->CopyUntil && !A->Charge && A->UltEnd==End && A->Armor==50,
+                TEXT("Twin Q spends the only borrowed charge"));
+            A->UpdatePowers(End);
+            Expect(A->Hero==B->Hero && !A->PowerMode && !A->UltEnd,TEXT("copied Q expires before form"));
+            B->Hit(12,A);
+            Expect(A->Charge==0,TEXT("Twin cannot recharge while copied"));
+            A->UpdatePowers(A->CopyUntil);
+            Expect(A->Hero==2 && !A->Charge && !A->CopyUntil && A->Kit==Blade,TEXT("Twin timeout restores loadout"));
+            A->Charge=100;
+            A->Alternative();
+            A->Alternative();
+            Expect(A->Hero==1 && A->Armor==100 && A->Charge==0 && !A->UltEnd,TEXT("Twin can choose Echo E instead"));
             A->ClearPower();
+            A->Charge=100;
+            A->Alternative();
+            A->UpdatePowers(A->CopyUntil);
+            Expect(A->Hero==2 && !A->Charge,TEXT("unused borrowed charge discarded"));
+            B->Hero=RollHero;
+            A->Charge=100;
+            A->Alternative();
+            A->Alternative();
+            A->Hit(250,B);
+            Expect(A->HP==50 && !A->PowerMode && A->Hero==RollHero && A->CopyUntil>Now(),
+                TEXT("borrowed Insurance ends only its own effect"));
+            A->ClearPower();
+            B->Hero=1;
+            A->HP=100;
+            A->Armor=50;
+            B->HP=100;
+            B->Armor=0;
+            A->MarkAt=-10;
             Expect(A->Hero==2 && A->Kit==Blade,TEXT("Twin restore"));
             B->SetActorRotation(FRotator(0,180,0));
             A->Shoot();
             Expect(B->HP==66 && A->Dealt==34 && !A->HeadMark,TEXT("Edge and hit feedback"));
             // Exercise both stances on real pilots before the next map reset.
             SetPhase(Ready,3);
+            PC->Row=4;
+            PC->Difficulty=NormalBots;
+            PC->Change(1);
+            Expect(PC->Difficulty==2,TEXT("expert bots selectable"));
+            PC->Change(1);
+            Expect(PC->Difficulty==0 && BotProfiles[0].Reaction>BotProfiles[1].Reaction &&
+                BotProfiles[1].Reaction>BotProfiles[2].Reaction,TEXT("difficulty wraps to slower beginner bots"));
+            PC->Change(1);
             PC->Row=2;
+            const auto Frame=HeroFrame(1422,800,false);
+            const auto Mid=Frame.GetCenter();
+            Expect(!PC->DragHero(100,300,1422,800,true,true) && PC->DragHero(Mid.X,Mid.Y,1422,800,true,true),
+                TEXT("drag only starts on preview"));
+            PC->DragHero(Mid.X+Frame.GetSize().X*.5,Mid.Y,1422,800,false,true);
+            Expect(FMath::IsNearlyEqual(PC->HeroYaw,-120.f,.01f),TEXT("drag turns model"));
+            PC->DragHero(100,300,1422,800,false,false);
+            Expect(!PC->Spinning && PC->Row==2,TEXT("release outside preview keeps menu selection"));
             PC->Hero=0;
             PC->Change(-1);
             Expect(PC->Hero==RollHero,TEXT("Roll in menu"));
@@ -347,10 +412,10 @@ void ARelayState::TestTick()
             A->Hit(50,B);
             Expect(A->HP==65 && B->HP==57,TEXT("Guard absorbs 30 percent without returning damage"));
             A->Armor=40;
-            A->Hit(20,B,true,true);
-            Expect(A->HP==51 && A->Armor==40,TEXT("Guard reduces piercing damage"));
+            A->Hit(20,B,true);
+            Expect(A->HP==60 && A->Armor==31,TEXT("Guard and armor both reduce head damage"));
             A->Hit(30,A);
-            Expect(A->HP==44 && A->Armor==26,TEXT("Guard reduces self damage before armor"));
+            Expect(A->HP==53 && A->Armor==17,TEXT("Guard reduces self damage before armor"));
             A->Armor=0;
             A->ClearPower();
             A->Ability(false);
@@ -369,7 +434,7 @@ void ARelayState::TestTick()
             A->Hit(20,B);
             B->Hit(10,A);
             A->Hit(10,A);
-            Expect(A->HP==5 && B->HP==47,TEXT("Surge amplifies incoming and self damage only"));
+            Expect(A->HP==14 && B->HP==47,TEXT("Surge amplifies incoming and self damage only"));
             A->ClearPower();
             A->SkillAt=0;
             A->Ability(false);
@@ -380,7 +445,7 @@ void ARelayState::TestTick()
             A->ProtectedUntil=0;
             A->Charge=100;
             A->Ability(true);
-            A->Hit(200,B);
+            A->Hit(250,B);
             Expect(!A->HP && B->HP==47 && !A->Charge && !A->PowerMode,TEXT("lethal Guard hit grants no charge or reflection"));
             break;
         }
@@ -461,7 +526,7 @@ void ARelayState::TestTick()
             break;
         case 20:
         {
-            Expect(A->Kit==Eagle && A->FocusAt==0,TEXT("respawn sidearm ready"));
+            Expect(A->Kit==Eagle && A->FocusAt==0 && A->Armor==50,TEXT("respawn sidearm ready"));
             A->Cycle();
             Expect(A->Kit==Blade && !A->Owns(Pulse),TEXT("respawn clears Pulse and scroll skips missing slots"));
             A->Reverse();
@@ -491,23 +556,23 @@ void ARelayState::TestTick()
                 A->Shoot();
             };
             FireAtTarget(Eagle,4200,61,100);
-            Expect(B->HP==32 && B->Armor==100 && A->HeadMark,TEXT("distant armored Eagle head 68"));
-            Expect(A->EagleSpread(Now()+.18f)>2 && A->EagleSpread(Now()+.4f)==0,TEXT("spread and recovery"));
+            Expect(B->HP==88 && B->Armor==76 && A->HeadMark,TEXT("distant Eagle head 36, armor absorbs 24"));
+            Expect(A->EagleSpread(Now()+.18f)>4 && A->EagleSpread(Now()+.46f)==0,TEXT("spread and recovery"));
             const float FirstCone=A->EagleSpread(Now());
             PC->SetControlRotation(FRotator(60,0,0));
             A->FocusAt-=.17f;
             A->Shoot();
-            Expect(A->EagleSpread(Now())>FirstCone && A->EagleSpread(Now()+.7f)==0,TEXT("rapid fire widens cone then resets"));
+            Expect(A->EagleSpread(Now())>FirstCone && A->EagleSpread(Now()+.81f)==0,TEXT("rapid fire widens cone then resets"));
             FireAtTarget(Eagle,4200,0);
-            Expect(B->HP==84 && !A->HeadMark,TEXT("distant Eagle body 16"));
+            Expect(B->HP==91 && !A->HeadMark,TEXT("distant Eagle body 9"));
             FireAtTarget(Eagle,600,0);
-            Expect(B->HP==68 && !A->HeadMark,TEXT("close Eagle body 32"));
+            Expect(B->HP==73 && !A->HeadMark,TEXT("close Eagle body 27"));
             FireAtTarget(Eagle,2000,61);
-            Expect(B->HP==16 && A->HeadMark,TEXT("mid Eagle head 84"));
+            Expect(B->HP==32 && A->HeadMark,TEXT("mid Eagle head 68"));
             FireAtTarget(Pulse,600,61);
-            Expect(B->HP==64 && A->HeadMark,TEXT("Pulse head 36"));
+            Expect(B->HP==72 && A->HeadMark,TEXT("Pulse head 28"));
             FireAtTarget(Pulse,600,0);
-            Expect(B->HP==82 && !A->HeadMark,TEXT("Pulse body 18"));
+            Expect(B->HP==86 && !A->HeadMark,TEXT("Pulse body 14"));
             A->ShotRandom.Initialize(17); // Reproducible mixed hit for this damage check.
             FireAtTarget(Fan,1500,61);
             // At 15 m the lower ray also clips the body. Only the inner cluster gets the bonus.
@@ -517,8 +582,10 @@ void ARelayState::TestTick()
             B->SetActorRotation(FRotator(0,180,0));
             FireAtTarget(Blade,150,61,100);
             Expect(!A->HeadMark && A->Dealt==34,TEXT("Edge cannot deal head damage"));
-            FireAtTarget(Eagle,600,61,100);
-            Expect(B->HP==0 && A->HeadMark && A->Kills==1,TEXT("close armored one shot"));
+            FireAtTarget(Eagle,600,61,50);
+            Expect(B->HP==50 && B->Armor==0 && A->HeadMark && !A->Kills,TEXT("close Eagle head survivable on spawn"));
+            FireAtTarget(Eagle,600,61,0);
+            Expect(B->HP==0 && A->HeadMark && A->Kills==1,TEXT("close unarmored one shot"));
             A->Fifth();
             C->SetActorLocation(A->GetActorLocation()+FVector(800,0,0));
             C->Armor=100;
@@ -721,6 +788,7 @@ void ARelayState::TestTick()
         }
         case 38:
         {
+            A->Armor=0;
             A->Rounds[Orb]=3;
             A->Fifth();
             PC->SetControlRotation(FRotator(-89,0,0));
@@ -1077,6 +1145,7 @@ void ARelayState::TestTick()
                 B->SetActorLocation(A->GetActorLocation()+FVector(Distance,0,0));
                 B->SetActorRotation(FRotator(0,Rear ? 0 : 180,0));
                 B->HP=300;
+                B->Armor=0;
                 A->FireAt=0;
                 A->MarkAt=-10;
                 // InputKey queues the event until the next frame. Call the bound
@@ -1124,7 +1193,7 @@ void ARelayState::TestTick()
             {
                 const bool Block=AuraStops(Predicted.FRand());
                 const int Count=A->JackpotHits;
-                B->Hit(12,A,false,false,DamageKind::Shot);
+                B->Hit(12,A,false,DamageKind::Shot);
                 if (Block) ++Blocks;
                 if ((Block && (B->HP!=100 || B->Armor!=30 || Count!=A->JackpotHits)) ||
                     (!Block && (B->HP!=(Count==2 ? 92 : 96) || B->Armor!=(Count==2 ? 14 : 22))))
@@ -1205,17 +1274,17 @@ void ARelayState::TestTick()
             A->Second();
             A->Charge=100;
             A->Ability(true);
-            B->Hit(200,A,true,true,DamageKind::Shot);
+            B->Hit(200,A,true,DamageKind::Shot);
             Expect(Feed.Num()==1 && Feed[0].KillerID==A->ID && Feed[0].VictimID==B->ID &&
                 Feed[0].Head && Feed[0].Ultimate && Feed[0].Tool==Eagle,TEXT("head and ultimate tags coexist"));
             A->ClearPower();
             A->First();
             C->Hit(200,A);
-            D->Hit(200,A,false,false,DamageKind::Shot,{Orb,true});
+            D->Hit(200,A,false,DamageKind::Shot,{Orb,true});
             Expect(Feed.Num()==3 && Feed[0].Tool==Orb && Feed[0].Ultimate && Feed[1].Tool==Blade &&
                 !Feed[1].Head && !Feed[1].Ultimate && Feed[2].VictimID==B->ID,TEXT("three independent kill records newest first"));
             A->Third();
-            A->Hit(200,A,false,false,DamageKind::Other,{Orb,false});
+            A->Hit(200,A,false,DamageKind::Other,{Orb,false});
             Expect(Feed.Num()==3 && Feed[0].KillerID==INDEX_NONE && Feed[2].VictimID==C->ID &&
                 !A->ReloadEnd,TEXT("self elimination evicts oldest and stops reload"));
             Respawn(A);
@@ -1248,6 +1317,26 @@ void ARelayState::TestTick()
             Expect(Feed.Num()==1 && Feed[0].Tool==Orb && Feed[0].VictimID==C->ID &&
                 Feed[0].Head && Feed[0].Ultimate && A->Kit==Blade && !A->ReloadEnd,
                 TEXT("Nova remembers head, launcher and ultimate after switching and expiry"));
+            // Exercise the actual AI, weapon timer and spawn state for each setting.
+            float LastDelay=1.f, LastShot=2.f;
+            for (int Level=0;Level<Levels;++Level)
+            {
+                GM->BeginMatch(DM,3,50,5,0,0,Level);
+                SetPhase(Live,300);
+                auto* CPU=Roster()[1];
+                CPU->SetActorLocation(A->GetActorLocation()+FVector(550,0,0));
+                CPU->Think(.016f);
+                const float Delay=CPU->ReactAt-Now();
+                Expect(Difficulty==Level && CPU->Tracked.Get()==A && !CPU->Firing && Delay>0 && Delay<LastDelay,
+                    TEXT("bot acquires target and waits according to difficulty"));
+                CPU->BotView=FRotator(55,0,0);
+                CPU->Shoot();
+                const float Shot=CPU->FireAt-Now();
+                Expect(Shot>0 && Shot<LastShot && CPU->HP==SpawnHP && CPU->Armor==SpawnArmor,
+                    TEXT("difficulty speeds up attacks without extra health"));
+                LastShot=Shot;
+                LastDelay=Delay;
+            }
             if (Failed) return;
             UE_LOG(LogTemp, Display, TEXT("RR TEST COMPLETE"));
             bTest = false;
