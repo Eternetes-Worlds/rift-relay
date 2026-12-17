@@ -1,4 +1,5 @@
 #include "Relay.h"
+#include "ChampionBody.h"
 #include "InputKeyEventArgs.h"
 #include "Competitive.h"
 #include "Components/CapsuleComponent.h"
@@ -46,6 +47,11 @@ void ARelayState::TestTick()
     auto Key=[&](FKey Button,bool Down)
     {
         PC->InputKey(FInputKeyEventArgs::CreateSimulated(Button,Down?IE_Pressed:IE_Released,Down?1.f:0.f));
+    };
+    const auto Mask=[](ARunner* Runner)
+    {
+        Runner->Animate(0);
+        return Runner->Body->bRenderCustomDepth ? Runner->Body->CustomDepthStencilValue : 0;
     };
     switch (TestStep++)
     {
@@ -230,6 +236,10 @@ void ARelayState::TestTick()
             C->SetActorLocation(A->GetActorLocation()+FVector(250,0,0));
             PC->SetControlRotation(FRotator::ZeroRotator);
             Expect(A->AimTarget(Point)==C && !A->Foe(C),TEXT("aim ally"));
+            Expect(A->TeamOutline && Mask(A)==0 && Mask(B)==2 && Mask(C)==1,TEXT("TDM body stencils exclude first person"));
+            PC->ThirdPerson=true;
+            Expect(Mask(A)==1,TEXT("third person sees own team"));
+            PC->ThirdPerson=false;
             C->SetActorLocation(Old);
             C->Hit(50,A);
             Expect(C->HP == 100,TEXT("friendly fire disabled"));
@@ -247,6 +257,7 @@ void ARelayState::TestTick()
             break;
         }
         case 4:
+            Expect(!Mask(B) && !Mask(C),TEXT("LMS clears TDM stencils"));
             B->Hit(500,A); C->Hit(500,A); D->Hit(500,A);
             CheckResult();
             Expect(Phase == Break && A->Wins == 1 && !B->ReturnAt,TEXT("LMS elimination"));
@@ -256,7 +267,9 @@ void ARelayState::TestTick()
             SetPhase(Live,60);
             break;
         case 5:
+            Expect(Mask(B)==2 && Mask(C)==1,TEXT("LTS team stencils"));
             B->Hit(500,A);
+            Expect(!Mask(B),TEXT("eliminated body loses outline"));
             CheckResult();
             Expect(Phase == Live,TEXT("LTS teammate remains"));
             D->Hit(500,C);
@@ -288,6 +301,7 @@ void ARelayState::TestTick()
             FVector Point;
             PC->SetControlRotation(FRotator::ZeroRotator);
             Expect(A->AimTarget(Point)==B && A->Foe(B),TEXT("aim enemy"));
+            Expect(!Mask(B) && !B->Alias.IsEmpty(),TEXT("DM has a target name without team outline"));
             Expect(HealthTint(67)==0x4aff79 && HealthTint(66)==0xffdc27 && HealthTint(25)==0xffdc27 &&
                 HealthTint(24)==0xff3f36,TEXT("health tint boundaries"));
             PC->SetControlRotation(FRotator(0,180,0));

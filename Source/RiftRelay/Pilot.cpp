@@ -6,6 +6,7 @@
 #include "Components/CapsuleComponent.h"
 #include "Components/InputComponent.h"
 #include "Camera/CameraComponent.h"
+#include "Materials/MaterialInterface.h"
 #include "Engine/World.h"
 #include "Net/UnrealNetwork.h"
 
@@ -679,6 +680,8 @@ void ARunner::CalcCamera(float Dt, FMinimalViewInfo& Out)
     }
     else
     {
+        if (Teams(S->Rule) && TeamOutline)
+            Out.PostProcessSettings.AddBlendable(TeamOutline.Get(),1.f);
         if (PC && PC->ThirdPerson)
         {
             FHitResult HitResult;

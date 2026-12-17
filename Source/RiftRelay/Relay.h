@@ -310,6 +310,7 @@ public:
     virtual void CalcCamera(float Dt, FMinimalViewInfo& Out) override;
     virtual void GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& Out) const override;
     UPROPERTY(VisibleAnywhere) TObjectPtr<UCameraComponent> Eyes;
+    UPROPERTY(Transient) TObjectPtr<UMaterialInterface> TeamOutline;
     UPROPERTY(Transient) TObjectPtr<USceneComponent> Model;
     UPROPERTY(Transient) TObjectPtr<USceneComponent> Grip;
     UPROPERTY(Transient) TObjectPtr<USceneComponent> BladeGrip;
@@ -485,6 +486,7 @@ private:
     void MenuPanel(ARelayPC* PC);
     void Scoreboard(ARelayState* S, ARunner* P);
     void PickupHint(ARelayState* S, ARunner* P, FVector2D Reticle);
+    void TargetTag(const ARunner* Target, bool Team, bool Ally, FVector2D Reticle, float TopLimit);
     void DrawFeed(const ARelayState* S, const ARunner* P);
     void Overlay(ARelayState* S, ARunner* P);
     UPROPERTY(Transient) TObjectPtr<UFont> Face;

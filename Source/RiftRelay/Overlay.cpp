@@ -1,6 +1,7 @@
 #include "Relay.h"
 #include "ChampionBody.h"
 #include "Components/SceneCaptureComponent2D.h"
+#include "Components/StaticMeshComponent.h"
 #include "Engine/TextureRenderTarget2D.h"
 #include "Materials/MaterialInstanceDynamic.h"
 #include "Engine/Texture2D.h"
@@ -98,6 +99,11 @@ namespace
         if (Stage) Stage->UpdateResource();
         return Stage;
     }
+    struct FLabel : FCanvasTextItem
+    {
+        using FCanvasTextItem::FCanvasTextItem;
+        using FCanvasTextItem::GetTextSize;
+    };
     FString Number(int Value) { return FString::FromInt(Value); }
 }
 
@@ -108,11 +114,6 @@ void ARelayHUD::Box(float X, float Y, float W, float H, FLinearColor Color)
 
 void ARelayHUD::Label(FString Text, float X, float Y, float H, FLinearColor Color, float Align)
 {
-    struct FLabel : FCanvasTextItem
-    {
-        using FCanvasTextItem::FCanvasTextItem;
-        using FCanvasTextItem::GetTextSize;
-    };
     float Size = FMath::Max(8.f, FMath::RoundToFloat(H*ScaleUI*.65f));
     if (!Face) Face = LoadObject<UFont>(nullptr,TEXT("/Engine/EngineFonts/Roboto.Roboto"));
     if (!Face) return;
@@ -217,7 +218,7 @@ void ARelayHUD::MenuPanel(ARelayPC* PC)
         DrawTexture(Logo,X*ScaleUI,Y*ScaleUI,480*ScaleUI,150*ScaleUI,0,.222f,1,.556f);
     else Label(TEXT("RIFT  /  RELAY"),X+26,Y+32,54,White);
     Box(X,Y+148,480,1,Fade(Ice,.45f));
-    Label(TEXT("V E R S U S    /    14"),X+16,Y+153,16,Ice);
+    Label(TEXT("V E R S U S    /    15"),X+16,Y+153,16,Ice);
     Label(PC->GetNetMode()==NM_Standalone ? TEXT("ЛОКАЛЬНЫЙ МАТЧ") : PC->HasAuthority()?TEXT("LAN    /    СЕРВЕР"):TEXT("LAN    /    ИГРОК"),X+463,Y+153,15,Pale,1);
     const bool Full=GetWorld()->GetGameViewport() && GetWorld()->GetGameViewport()->IsFullScreenViewport();
     const FString Captions[]={TEXT("Режим"),TEXT("Арена"),TEXT("Герой"),TEXT("Боты"),TEXT("Сложность"),Survival(PC->Rule)?TEXT("Побед до конца"):TEXT("Фраги до победы"),
@@ -420,6 +421,34 @@ void ARelayHUD::PickupHint(ARelayState* S, ARunner* P, FVector2D Reticle)
     Label(Names[Kind],At.X,Above+3,21,White,.5f);
 }
 
+void ARelayHUD::TargetTag(const ARunner* Target, bool Team, bool Ally, FVector2D Reticle, float TopLimit)
+{
+    if (Target->Alias.IsEmpty() || !Face) return;
+    const auto Tint=Team ? Side(Target->Side) : White;
+    const int Health=FMath::Clamp(Target->HP,0,SuperCap);
+    const float Height=Ally ? (Health>100 ? 44.f : 39.f) : 30.f;
+    const FString Name=Target->Alias.Left(20);
+    const FSlateFontInfo Font(Face.Get(),FMath::Max(8.f,FMath::RoundToFloat(22*ScaleUI*.65f)),TEXT("Bold"));
+    FLabel Tag(FVector2D::ZeroVector,FText::FromString(Name),Font,Tint);
+    const float TextWidth=Tag.GetTextSize(1.f).X;
+    const float Half=FMath::Max(41.f,12.f+TextWidth/(2*ScaleUI));
+    FVector2D Anchor;
+    const FVector Head=Target->GetActorLocation()+FVector(0,0,Target->HeadOffset()+38.);
+    if (PlayerOwner->ProjectWorldLocationToScreen(Head,Anchor,true)) Anchor/=ScaleUI;
+    else Anchor=Reticle;
+    // Keep a distant tag clear of the reticle, and a close tag below the scoreboard.
+    const float X=FMath::Clamp(float(Anchor.X),Half+6,WUI-Half-6);
+    const float Y=FMath::Max(TopLimit,float(FMath::Min(Anchor.Y-8.,Reticle.Y-42.)-Height));
+    Box(X-Half,Y,Half*2,Height,Fade(Night,.94f));
+    Tag.Position=FVector2D(X*ScaleUI-TextWidth*.5f,(Y+1)*ScaleUI);
+    Canvas->DrawItem(Tag);
+    if (!Ally) return;
+    const float Left=X-Half+7, Width=2*Half-14;
+    Box(Left,Y+28,Width,6,Deep);
+    Box(Left,Y+28,Width*.01f*FMath::Min(Health,100),6,Tint);
+    if (Health>100) Box(Left,Y+36,Width*.01f*(Health-100),3,Ink(PickupColors[Heart]));
+}
+
 void ARelayHUD::Overlay(ARelayState* S, ARunner* P)
 {
     const float X=WUI*.5f, Y=HUI*.5f, H=HUI, W=WUI;
@@ -474,19 +503,6 @@ void ARelayHUD::Overlay(ARelayState* S, ARunner* P)
         auto* Target=P->AimTarget(End);
         const bool Enemy=P->Foe(Target);
         const auto Reticle=Enemy ? Ink(HealthTint(Target->HP)) : White;
-        if (Target && !Enemy && Team)
-        {
-            FVector2D XY;
-            if (PlayerOwner->ProjectWorldLocationToScreen(Target->GetActorLocation()+FVector(0,0,Target->HeadOffset()+55.),XY,true))
-            {
-                const float Left=XY.X/ScaleUI-30, Top=XY.Y/ScaleUI-4;
-                const int Health=FMath::Clamp(Target->HP,0,SuperCap);
-                Box(Left-2,Top-2,64,Health>100 ? 15 : 10,Night);
-                Box(Left,Top,60,6,Deep);
-                Box(Left,Top,.60f*FMath::Min(Health,100),6,Side(0));
-                if (Health>100) Box(Left,Top+8,.60f*(Health-100),3,Ink(PickupColors[Heart]));
-            }
-        }
         if (P->BodyShown)
         {
             FVector2D Projected;
@@ -517,7 +533,9 @@ void ARelayHUD::Overlay(ARelayState* S, ARunner* P)
                     Box(CX+23*i-4,CY+6,8,2,Sun);
                 }
         }
-        if (!Target) PickupHint(S,P,FVector2D(CX,CY));
+        if (Target)
+            TargetTag(Target,Team,Team && !Enemy,FVector2D(CX,CY),(Last ? 145.f : 116.f)+(IsValid(P->DuelOpponent) ? 44 : 0));
+        else PickupHint(S,P,FVector2D(CX,CY));
         const float Gap=P->Kit==Eagle ? 7+P->EagleSpread(Now)*3.3f : 7+P->Kick*(P->ShotKit==Pulse ? 3 : 8);
         const bool Frag=Time-P->FragsAt<.55f;
         for(int i : {-1,1})
@@ -531,11 +549,12 @@ void ARelayHUD::Overlay(ARelayState* S, ARunner* P)
         Box(CX-1.5,CY-1.5,3,3,Reticle);
         if (Time-P->MarkAt<.55f)
         {
-            float Top=CY-62-23*(Time-P->MarkAt);
+            const float Top=CY+33;
             const FString Prefix=P->HeadMark ? (Frag?TEXT("ФРАГ В ГОЛОВУ   "):TEXT("В ГОЛОВУ   ")) : (Frag?TEXT("ФРАГ   "):TEXT(""));
-            const float Half=P->HeadMark ? 149 : 103;
+            const bool Tagged=Target && Target->Alias==P->Victim;
+            const float Half=(P->HeadMark ? 149 : 103)-(Tagged ? 52 : 0);
             Box(CX-Half,Top,2*Half,31,Fade(Night,.84f));
-            Label(Prefix+P->Victim+TEXT("   -")+Number(P->Dealt),CX,Top+3,20,Frag||P->HeadMark?Sun:Mint,.5f);
+            Label(Prefix+(Tagged ? FString() : P->Victim+TEXT("   "))+TEXT("-")+Number(P->Dealt),CX,Top+3,20,Frag||P->HeadMark?Sun:Mint,.5f);
         }
         if (Time-P->HurtAt<.64f)
         {
@@ -756,6 +775,68 @@ void ARelayHUD::DrawHUD()
     else if (S->Phase == Lobby || !P) Label(TEXT("ОЖИДАНИЕ ХОСТА   /   G   ГЕРОЙ"),WUI*.5,HUI*.5,26,White,.5f);
     else Overlay(S,P);
 #if !UE_BUILD_SHIPPING
+    // Aim at the same lineup before shooting, then compare the four rules from one camera.
+    static const bool TeamsPreview=FParse::Param(FCommandLine::Get(),TEXT("RRTeamPreview"));
+    if (TeamsPreview && PC->GetNetMode()==NM_Client && P && Teams(S->Rule) && S->Phase==Live)
+    {
+        static bool Captured=false;
+        FVector End;
+        if (!Captured && P->Foe(P->AimTarget(End)))
+        {
+            FScreenshotRequest::RequestScreenshot(FPaths::ProjectSavedDir()/TEXT("TeamClient.png"),true,false);
+            Captured=true;
+        }
+    }
+    if (TeamsPreview && PC->GetNetMode()==NM_Standalone && P)
+    {
+        static int Frame=0;
+        static double Capture=3;
+        const double Now=GetWorld()->GetTimeSeconds();
+        if (Now<Capture || FScreenshotRequest::IsScreenshotRequested()) return;
+        Capture=Now+.5;
+        if (Frame==0)
+        {
+            GetWorld()->GetAuthGameMode<ARelayMode>()->BeginMatch(TDM,3,50,5,0,0);
+            S->SetPhase(Live,300);
+            P->SetActorLocation({-2450,0,94});
+            PC->SetControlRotation(FRotator(-6,0,0));
+            for (auto* Bot : S->Roster())
+            {
+                if (Bot==P) continue;
+                Bot->SetActorLocation({-1900.,Bot->ID==1 ? 0. : Bot->ID==2 ? -185. : 210.,94});
+                Bot->GetController()->SetControlRotation(FRotator(0,180,0));
+                Bot->Hero=Bot->ID;
+                Bot->ThinkAt=Bot->MoveAt=1.e6f;
+                Bot->Goal=Bot->GetActorLocation();
+            }
+            Capture=Now+1.6;
+        }
+        else if (Frame==2)
+        {
+            S->Rule=LTS;
+            PC->SetControlRotation(FRotator(-6,-18.6,0));
+        }
+        else if (Frame==4) S->Rule=DM;
+        else if (Frame==6) S->Rule=LMS;
+        else if (Frame==8) PC->SetControlRotation(FRotator(20,0,0));
+        else if (Frame==10)
+        {
+            S->Rule=TDM;
+            PC->SetControlRotation(FRotator(-6,0,0));
+            auto* Cover=Shape(S,nullptr,0,{-2060,0,105},{40,130,210},Deep);
+            Cover->SetCollisionEnabled(ECollisionEnabled::QueryOnly);
+            Cover->SetCollisionResponseToChannel(ECC_Visibility,ECR_Block);
+        }
+        else if (Frame<12)
+        {
+            const TCHAR* Names[]={TEXT("TeamEnemy"),TEXT("TeamAlly"),TEXT("SoloDM"),TEXT("SoloLMS"),
+                TEXT("AimClear"),TEXT("TeamCover")};
+            FScreenshotRequest::RequestScreenshot(FPaths::ProjectSavedDir()/FString(Names[Frame/2])+TEXT(".png"),true,false);
+        }
+        else FPlatformMisc::RequestExit(false);
+        ++Frame;
+        return;
+    }
     // Exercise local selection and all five network appearances in a single run.
     static const bool HeroPreview=FParse::Param(FCommandLine::Get(),TEXT("RRHeroPreview"));
     if (HeroPreview && PC->GetNetMode()==NM_Standalone && P)

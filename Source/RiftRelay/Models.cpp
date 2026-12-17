@@ -3,6 +3,7 @@
 #include "Camera/CameraComponent.h"
 #include "Components/StaticMeshComponent.h"
 #include "Engine/World.h"
+#include "Materials/MaterialInterface.h"
 
 using namespace Relay;
 
@@ -62,6 +63,8 @@ void ARunner::BuildModel()
     Body->SetupAttachment(Model);
     Body->Initialize();
     Body->RegisterComponent();
+    TeamOutline=LoadObject<UMaterialInterface>(nullptr,TEXT("/Game/Effects/M_TeamOutline.M_TeamOutline"));
+    ensureMsgf(TeamOutline,TEXT("Missing team outline material"));
     Grip=Joint(Model,FVector(18,10,20));
     WeaponModels.SetNum(SlotCount);
     BladeGrip=Joint(Model,FVector(32,14,13));
@@ -113,6 +116,10 @@ void ARunner::Animate(float Dt)
     const auto* PC=Cast<ARelayPC>(GetController());
     const bool FirstPerson=Alive && IsPlayerControlled() && IsLocallyControlled() && S->Phase!=Results &&
         (!PC || (!PC->Menu() && !PC->ThirdPerson));
+    // Only the living body writes the team mask. Hands, weapons and status effects stay unmarked.
+    const bool Outline=Alive && Teams(S->Rule) && S->Phase!=Results && !FirstPerson;
+    Body->SetCustomDepthStencilValue(Outline ? Side+1 : 0);
+    Body->SetRenderCustomDepth(Outline);
     const double AgeOfShot=GetWorld()->GetTimeSeconds()-ShotAt;
     if (LastKit<0 || (AgeOfShot<.048 && Kit==ShotKit))
     {
