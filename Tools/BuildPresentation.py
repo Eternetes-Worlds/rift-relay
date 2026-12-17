@@ -1,23 +1,9 @@
-"""Build the menu sound and the shared procedural metal finish with Unreal Python."""
-from pathlib import Path
+"""Build the shared procedural metal finish with Unreal Python."""
 import unreal as ue
 
 folder = "/Game/Effects"
 editor = ue.EditorAssetLibrary
 tools = ue.AssetToolsHelpers.get_asset_tools()
-task = ue.AssetImportTask()
-for key, value in {
-    'filename': str(Path(ue.Paths.project_saved_dir()).resolve() / "Afterglow.wav"),
-    'destination_path': folder,
-    'automated': True, 'replace_existing': True, 'save': True
-}.items():
-    task.set_editor_property(key, value)
-tools.import_asset_tasks([task])
-music = ue.load_asset(folder + "/Afterglow")
-assert music
-music.set_editor_property("looping", True)
-assert editor.save_loaded_asset(music, False)
-ue.log("RR menu loop imported")
 
 lib = ue.MaterialEditingLibrary
 name = "M_RelayAlloy"

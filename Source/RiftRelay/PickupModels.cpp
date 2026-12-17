@@ -235,6 +235,49 @@ namespace
             }
         }
 
+        void SunHeart()
+        {
+            // Nested ruby cabochons and a gold silhouette, visible from both sides.
+            for (int Layer=0; Layer<3; ++Layer)
+            {
+                const double R=1.-Layer*.095;
+                const double Depth=28.+Layer*8;
+                const uint32 Color=Layer==0 ? InkBlue : Layer==1 ? 0xffc552 : 0xdc002f;
+                Box({0,0,-15*R},{88*R,Depth,88*R},Color,45,Layer==2);
+                for (int S : {-1,1})
+                    Part(2,{S*31.*R,0,16*R},{88*R,88*R,Depth+.25},Color,0,Layer==2,90);
+            }
+            for (int S : {-1,1})
+            {
+                Box({0,S*28.,4},{15,6,54},Ivory,0,true);
+                Box({0,S*28.,4},{54,6,15},Ivory,0,true);
+                Part(1,{-31,S*23.,38},{19,7,9},Ivory,33,true);
+            }
+        }
+
+        void SunShield()
+        {
+            Textured=true;
+            constexpr uint32 Gold=0xffb837;
+            for (int Layer=0; Layer<4; ++Layer)
+            {
+                const double R=1.-Layer*.105;
+                const uint32 Color=Layer==0 ? InkBlue : Layer==1 ? Gold : Layer==2 ? Cyan : 0x073177;
+                Box({0,0,26*R},{136*R,24.+Layer*5,73*R},Color,0,Layer==2);
+                Box({0,0,-11*R},{96*R,24.+Layer*5,96*R},Color,45,Layer==2);
+            }
+            for (int S : {-1,1})
+            {
+                Box({S*32.,0,64},{72,33,12},Gold,-S*12.);
+                Box({S*23.,0,-20},{54,43,9},Gold,S*37.);
+                for (int J=0; J<3; ++J)
+                    Box({S*(67.-J*4),0,29.-J*15},{48.-J*5,15,9},Gold,S*24.);
+            }
+            Box({0,0,13},{40,43,40},Gold,45);
+            Box({0,0,13},{29,48,29},Ice,45,true);
+            Box({0,0,13},{17,51,17},Cyan,45,true);
+        }
+
         void Medkit()
         {
             Box({0,0,37},{37,13,7},InkBlue);
@@ -285,6 +328,8 @@ void Relay::BuildPickup(USceneComponent* Root, Item Kind)
     FPickup Model{Root,{}};
     if (Kind==Med) Model.Medkit();
     else if (Kind==Shield) Model.Armor();
+    else if (Kind==Heart) Model.SunHeart();
+    else if (Kind==Aegis) Model.SunShield();
     else return BuildWeapon(Root,Kind==Rapid ? Pulse : Kind==Burst ? Fan : Orb);
     for (auto& Pair : Model.Parts) Pair.Value->RegisterComponent();
 }

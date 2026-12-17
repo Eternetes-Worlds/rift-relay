@@ -115,6 +115,8 @@ void ARunner::Hit(int Power, ARunner* Source, bool Head, bool Pierce, DamageKind
         Effect(GetActorLocation(),GetActorLocation(),SavedByRoll);
         ForceNetUpdate();
     }
+    if (Kind==DamageKind::BladeStrike)
+        Source->Effect(GetActorLocation(),GetActorLocation(),BladeContact);
     SparkUntil=S->Now()+.21f;
     if (HP>0)
     {
@@ -144,14 +146,23 @@ void ARunner::Pickup()
 {
     auto* S = GetWorld()->GetGameState<ARelayState>();
     const float Clock = S->Now();
-    for (int i = 0; i < Items().Num(); ++i)
+    const auto& Layout=Items(S->Arena);
+    for (int i = 0; i < Layout.Num(); ++i)
     {
-        const Spot& SpotInfo = Items()[i];
+        const Spot& SpotInfo = Layout[i];
         if (!S->BackAt.IsValidIndex(i) || S->BackAt[i] > Clock) continue;
         FVector Gap = GetActorLocation() - SpotInfo.Floor;
         if (Gap.SizeSquared2D() > 115*115 || FMath::Abs(Gap.Z - 90) > 85) continue;
         switch (SpotInfo.Kind)
         {
+            case Heart:
+            case Aegis:
+            {
+                int32& Stat=SpotInfo.Kind==Heart ? HP : Armor;
+                if (Stat>=SuperCap) continue;
+                Stat=FMath::Min(SuperCap,Stat+100);
+                break;
+            }
             case Med:
                 if (HP >= 100) continue;
                 HP = FMath::Min(100, HP + 35);
@@ -285,7 +296,7 @@ void ARunner::Shoot(bool Heavy)
                 const FVector TowardUs=(GetActorLocation()-P->GetActorLocation()).GetSafeNormal2D();
                 const bool Behind=(TowardUs | P->GetActorForwardVector())<=-.5;
                 const double Damage=(Heavy ? 80. : 34.)*(Behind ? 2.5 : 1.)*(Boost ? 1.25 : Double ? 2. : 1.);
-                P->Hit(FMath::RoundToInt(Damage),this);
+                P->Hit(FMath::RoundToInt(Damage),this,false,false,DamageKind::BladeStrike);
             }
         }
         Effect(Start,End,Heavy ? HeavySlash : Slash);
@@ -458,12 +469,14 @@ void ARunner::Think(float Dt)
         if (Clock >= MoveAt || FVector::Dist2D(Goal, Here) < 120 || GetVelocity().Size2D() < 65)
         {
             MoveAt = Clock + FMath::FRandRange(1.1f, 2.85f);
-            const int Index = FMath::RandRange(0, Items().Num()-1);
-            Goal = Items()[Index].Floor;
+            const int Index = FMath::RandRange(0, Items(S->Arena).Num()-1);
+            Goal = Items(S->Arena)[Index].Floor;
             if (Mark && FMath::FRand() < .55f)
                 Goal = Mark->GetActorLocation() + FVector(FMath::FRandRange(-830.,830.),FMath::FRandRange(-830.,830.),0);
-            Goal.X = FMath::Clamp(Goal.X,-2950.,2950.);
-            Goal.Y = FMath::Clamp(Goal.Y,-2250.,2250.);
+            const double LimitX=S->Arena==0 ? 4580. : 2950.;
+            const double LimitY=S->Arena==0 ? 3180. : 2250.;
+            Goal.X = FMath::Clamp(Goal.X,-LimitX,LimitX);
+            Goal.Y = FMath::Clamp(Goal.Y,-LimitY,LimitY);
         }
         if (!Mark) Controller->SetControlRotation((Goal-Here).GetSafeNormal2D().Rotation());
         if (Clock > JumpAt && GetCharacterMovement()->IsMovingOnGround() && (GetVelocity().Size2D() < 230 || FMath::FRand() < .12f))
@@ -490,35 +503,54 @@ void ARunner::Think(float Dt)
 namespace
 {
     constexpr int Rate=32000;
-    constexpr int PickupCue=ReloadClose+1;
-    TArray<int16> Bank[PickupCue+Rapid+1];
+    constexpr int PickupCue=BladeContact+1;
+    constexpr int VoiceCue=PickupCue+Aegis+1;
+    TArray<int16> Bank[PickupCue+Aegis+1];
     // Distinct two/three-note motifs, generated once and heard by the collector only.
     void MakePickupSound(int Kind)
     {
         constexpr float Notes[][3]={
             {523,784,1046}, {370,554,740}, {220,440,0},
-            {147,294,587}, {330,660,0}, {659,988,1318}, {294,587,880}
+            {147,294,587}, {330,660,0}, {659,988,1318}, {294,587,880},
+            {392,659,1175}, {294,740,1109}
         };
         auto& Audio=Bank[PickupCue+Kind];
         const bool Gear=Kind==Burst || Kind==Nova || Kind==Rapid;
-        Audio.SetNumUninitialized(FMath::RoundToInt(Rate*(Kind==Core?.60f:.36f)));
+        const bool LongChime=Kind==Core || IsSuper(Item(Kind));
+        Audio.SetNumUninitialized(FMath::RoundToInt(Rate*(LongChime ? .60f:.36f)));
         FRandomStream Noise(812+Kind);
         for (int i=0; i<Audio.Num(); ++i)
         {
             float Value=0;
             for (int j=0; j<3; ++j)
             {
-                const float T=float(i)/Rate-j*(Kind==Core?.095f:Gear?.049f:.061f);
+                const float T=float(i)/Rate-j*(LongChime ? .095f:Gear?.049f:.061f);
                 if (T<=0 || !Notes[Kind][j]) continue;
                 const float Angle=2*PI*T*Notes[Kind][j];
                 float Note=.45f*FMath::Sin(Angle)+.16f*FMath::Sin(2.01f*Angle);
                 if (Gear || Kind==Shield)
                     Note+=(Noise.FRand()-.5f)*FMath::Exp(-T*83)+.21f*FMath::Sin(3.83f*Angle);
-                Value+=Note*FMath::Min(1.f,T*550)*FMath::Exp(-T*(Gear?27:Kind==Core?11:17));
+                Value+=Note*FMath::Min(1.f,T*550)*FMath::Exp(-T*(Gear?27:LongChime ? 11:17));
             }
             Audio[i]=int16(30600*FMath::Clamp(Value,-1.f,1.f)*FMath::Min(1.f,(Audio.Num()-i)/480.f));
         }
     }
+}
+
+void ARelayState::LoadBattleClips()
+{
+    const struct { int Cue; const TCHAR* Name; } Sounds[]={
+        {Tracer,TEXT("PulseShot")}, {Spread,TEXT("PrismShot")}, {Launch,TEXT("NovaShot")},
+        {Explosion,TEXT("NovaBoom")}, {EagleTrace,TEXT("EagleShot")},
+        {ReloadOpen,TEXT("Release")}, {ReloadClose,TEXT("Latch")}, {BladeContact,TEXT("BladeContact")},
+        {VoiceCue,TEXT("GroanOh")}, {VoiceCue+1,TEXT("GroanAh")}, {VoiceCue+2,TEXT("GroanUh")}
+    };
+    for (const auto& Entry : Sounds)
+    {
+        const FString Path=FString::Printf(TEXT("/Game/Effects/%s.%s"),Entry.Name,Entry.Name);
+        if (auto* Clip=LoadObject<USoundWave>(nullptr,*Path)) BattleClips.Add(Entry.Cue,Clip);
+    }
+    UE_LOG(LogTemp,Display,TEXT("RR AUDIO combat clips=%d"),BattleClips.Num());
 }
 
 void Relay::WarmAudio()
@@ -526,9 +558,9 @@ void Relay::WarmAudio()
     if (!Bank[0].IsEmpty()) return;
     const float Seconds[]={.21f,.42f,.34f,.65f,.24f,.32f,.52f,.21f,.105f,.23f,.22f,.31f,.39f,.20f,.38f,.16f,.21f};
     const float Tones[]={126,89,72,48,342,112,294,660,1320,125,188,880,94,1580,107,355,238};
-    static_assert(UE_ARRAY_COUNT(Seconds)==PickupCue && UE_ARRAY_COUNT(Tones)==PickupCue);
-    for (int Kind=Med; Kind<=Rapid; ++Kind) MakePickupSound(Kind);
-    for (int K=0; K<PickupCue; ++K)
+    static_assert(UE_ARRAY_COUNT(Seconds)==ReloadClose+1 && UE_ARRAY_COUNT(Tones)==ReloadClose+1);
+    for (int Kind=Med; Kind<=Aegis; ++Kind) MakePickupSound(Kind);
+    for (int K=0; K<=ReloadClose; ++K)
     {
         auto& Audio=Bank[K];
         Audio.SetNumUninitialized(FMath::RoundToInt(Seconds[K]*Rate));
@@ -576,7 +608,7 @@ void Relay::WarmAudio()
 void Relay::Sound(UWorld* World, int Cue, FVector Pos, bool Local)
 {
     if (!World || !World->AllowAudioPlayback() || World->GetNetMode()==NM_DedicatedServer) return;
-    float Volume=Cue>=PickupCue ? .93f : .68f;
+    float Volume=Cue>=VoiceCue ? .77f : Cue>=PickupCue ? .93f : .68f;
     if (!Local)
     {
         auto* Camera=UGameplayStatics::GetPlayerCameraManager(World,0);
@@ -585,8 +617,20 @@ void Relay::Sound(UWorld* World, int Cue, FVector Pos, bool Local)
         if (Distance>3400) return;
         Volume*=float(310./(480.+Distance));
     }
+    if (const auto* State=World->GetGameState<ARelayState>())
+    {
+        if (const auto* Clip=State->BattleClips.Find(Cue))
+        {
+            static FRandomStream Variation(98432);
+            const float Pitch=Variation.FRandRange(.955f,1.046f);
+            const float Gain=Cue==ReloadOpen || Cue==ReloadClose ? .69f : 1.f;
+            UGameplayStatics::PlaySound2D(World,Clip->Get(),Volume*Gain,Pitch);
+            return;
+        }
+    }
+    if (Cue>=VoiceCue || Cue==BladeContact) return;
     WarmAudio();
-    const auto& Samples=Bank[FMath::Clamp(Cue,0,PickupCue+Rapid)];
+    const auto& Samples=Bank[FMath::Clamp(Cue,0,PickupCue+Aegis)];
     auto* Wave=NewObject<USoundWaveProcedural>();
     Wave->SetSampleRate(Rate);
     Wave->NumChannels=1;
@@ -631,9 +675,18 @@ void ARunner::Effect_Implementation(FVector_NetQuantize From, FVector_NetQuantiz
         Relay::Sound(GetWorld(),FX==AuraBlock ? 11 : Power,From,IsLocallyControlled() && IsPlayerControlled());
         return;
     }
+    const bool Mine=IsPlayerControlled() && IsLocallyControlled();
+    if (FX==BladeContact)
+    {
+        Relay::Sound(GetWorld(),FX,From,Mine);
+        return;
+    }
+    // Real eliminations get a voice. Echo's decoys retain their dissolve sound.
+    if (FX==Elimination && !Replica)
+        Relay::Sound(GetWorld(),VoiceCue+(FMath::Max(ID,0)+Falls)%3,From,Mine);
     const bool BladeFX=FX==Slash || FX==HeavySlash;
     const bool Shooting=FX<=Launch || BladeFX || FX==EagleTrace;
-    const bool Local=Shooting && IsPlayerControlled() && IsLocallyControlled();
+    const bool Local=Shooting && Mine;
     if (Shooting)
     {
         Kick=1;
@@ -675,10 +728,11 @@ void ARunner::NotifyPilot_Implementation(int32 Kind, int32 Value)
     }
     if (Kind == 2 || Kind == 3)
     {
-        const TCHAR* Names[] = {TEXT("ЗДОРОВЬЕ"),TEXT("БРОНЯ"),TEXT("PRISM"),TEXT("NOVA"),TEXT("ТРАМПЛИН"),TEXT("ЯДРО   +25%"),TEXT("PULSE")};
+        const TCHAR* Names[] = {TEXT("ЗДОРОВЬЕ"),TEXT("БРОНЯ"),TEXT("PRISM"),TEXT("NOVA"),TEXT("ТРАМПЛИН"),TEXT("ЯДРО   +25%"),TEXT("PULSE"),
+            TEXT("ЗДОРОВЬЕ   +100"),TEXT("БРОНЯ   +100")};
         Relay::Sound(GetWorld(),Kind==2 ? PickupCue+Value : 7,GetActorLocation(),true);
         if (Kind==2 && Value==Pad) return;
-        Message = Kind == 2 ? FString(Names[FMath::Clamp(Value,0,int(Rapid))]) : FString(TEXT("ВЫБРАН  /  ")) + Relay::Hero(Value);
+        Message = Kind == 2 ? FString(Names[FMath::Clamp(Value,0,int(Aegis))]) : FString(TEXT("ВЫБРАН  /  ")) + Relay::Hero(Value);
         if (Kind==2)
             HintKit=Value==Rapid ? Pulse : Value==Burst ? Fan : Value==Nova ? Orb : INDEX_NONE;
         MessageUntil = Clock + (HintKit==INDEX_NONE ? 1.2f : 2.4f);

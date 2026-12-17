@@ -77,7 +77,7 @@ void ARelayState::TestTick()
             for (auto& T : Queue) T.WaitSeconds = 90;
             Expect(FindMatch(Queue).IsSet(),TEXT("range expands"));
             Expect(A->GetController() && B->GetController(),TEXT("possession"));
-            Expect(BackAt.Num() == Items().Num(),TEXT("pickups"));
+            Expect(BackAt.Num() == Items(Arena).Num(),TEXT("pickups"));
             FRandomStream Sample(2026);
             bool PulseOK=true, PrismOK=true;
             FVector PreviousPulse{}, PreviousCenter{}, PreviousOuter{};
@@ -119,12 +119,45 @@ void ARelayState::TestTick()
             Expect(Phase == Live && A->GetActorLocation().Z > 60 && A->GetActorLocation().Z < 115,TEXT("spawn and floor"));
             FHitResult Floor;
             Expect(GetWorld()->LineTraceSingleByChannel(Floor,FVector(1300,0,500),FVector(1300,0,-200),ECC_Visibility),TEXT("court collision"));
+            const auto& Layout=Items(Arena);
+            for (Item Kind : {Heart,Aegis})
+            {
+                int Count=0;
+                for (int i=0; i<Layout.Num(); ++i)
+                {
+                    if (Layout[i].Kind!=Kind) continue;
+                    ++Count;
+                    const FVector Point=Layout[i].Floor;
+                    int32& Stat=Kind==Heart ? A->HP : A->Armor;
+                    Stat=100;
+                    A->SetActorLocation(Point+FVector(0,0,94));
+                    A->Pickup();
+                    Expect(Stat==200 && BackAt[i]-Now()>55.f,TEXT("Temple super pickup and cooldown"));
+                    Stat=37;
+                    A->Pickup();
+                    Expect(Stat==37,TEXT("Temple pickup stays absent"));
+                    BackAt[i]=0;
+                    A->Pickup();
+                    Expect(Stat==137,TEXT("Temple pickup returns and adds 100"));
+                    BackAt[i]=0;
+                    Stat=200;
+                    A->Pickup();
+                    Expect(Stat==200 && BackAt[i]==0,TEXT("Temple full stat leaves bonus"));
+                    for (int Sign : {-1,1})
+                    {
+                        const FVector Start=Point+FVector(0,Sign*2450.,94);
+                        Expect(!GetWorld()->SweepTestByChannel(Start,Point+FVector(0,0,94),FQuat::Identity,
+                            ECC_Visibility,FCollisionShape::MakeCapsule(35,88),FCollisionQueryParams(SCENE_QUERY_STAT(TempleLane),false,A)),TEXT("Temple outer lane"));
+                    }
+                }
+                Expect(Count==1,TEXT("Temple unique bonus"));
+            }
             A->Armor = 0;
             A->HP = 43;
-            A->SetActorLocation(Items()[3].Floor+FVector(0,0,94));
+            A->SetActorLocation(Items(Arena)[3].Floor+FVector(0,0,94));
             A->Pickup();
             Expect(A->HP == 78 && BackAt[3] > Now(),TEXT("health and cooldown"));
-            A->SetActorLocation(Items()[1].Floor+FVector(0,0,94));
+            A->SetActorLocation(Items(Arena)[1].Floor+FVector(0,0,94));
             A->Pickup();
             A->Hit(30,B);
             Expect(A->Armor == 30 && A->HP == 68,TEXT("armor absorbs 2/3"));
@@ -134,23 +167,23 @@ void ARelayState::TestTick()
             Expect(A->Kit==Eagle,TEXT("default sidearm"));
             A->Fourth();
             Expect(A->Kit==Eagle && !A->Owns(Pulse),TEXT("slot 4 unavailable on spawn"));
-            const int RapidIndex=Items().IndexOfByPredicate([](const Spot& Item){return Item.Kind==Rapid;});
-            A->SetActorLocation(Items()[RapidIndex].Floor+FVector(0,0,94));
+            const int RapidIndex=Items(Arena).IndexOfByPredicate([](const Spot& Item){return Item.Kind==Rapid;});
+            A->SetActorLocation(Items(Arena)[RapidIndex].Floor+FVector(0,0,94));
             A->Pickup();
             Expect(A->Kit==Eagle && A->Rounds[Pulse]==30 && BackAt[RapidIndex]>Now() && A->PickupLabel().Contains(TEXT("[4]")),TEXT("Pulse pickup keeps Eagle and suggests 4"));
             A->Second();
             A->Fourth();
             Expect(A->Kit==Pulse && !A->PickupLabel().Contains(TEXT("[4]")),TEXT("slot 4 after pickup hides hint"));
-            A->SetActorLocation(Items()[7].Floor+FVector(0,0,94));
+            A->SetActorLocation(Items(Arena)[7].Floor+FVector(0,0,94));
             A->Pickup();
             Expect(A->Kit==Pulse && A->Rounds[Fan]==6 && A->PickupLabel().Contains(TEXT("[3]")),TEXT("Prism pickup keeps Pulse and suggests 3"));
             A->First();
-            A->SetActorLocation(Items()[0].Floor+FVector(0,0,94));
+            A->SetActorLocation(Items(Arena)[0].Floor+FVector(0,0,94));
             A->Pickup();
             Expect(A->Kit==Blade && A->Rounds[Orb]==4 && A->PickupLabel().Contains(TEXT("[5]")),TEXT("Nova pickup keeps knife and suggests 5"));
             A->Fifth();
             Expect(A->Kit==Orb,TEXT("manual Nova selection"));
-            A->Pop(Items()[0].Floor+FVector(0,0,10));
+            A->Pop(Items(Arena)[0].Floor+FVector(0,0,10));
             Expect(A->GetCharacterMovement()->PendingLaunchVelocity.Z < 380,TEXT("no free blast jump"));
             A->Charge = 100;
             A->Ability(true);
@@ -359,7 +392,10 @@ void ARelayState::TestTick()
             int NextMap=(Arena+1)%5;
             GM->BeginMatch(DM,3,15,1,0,NextMap);
             Expect(Built==NextMap && IsValid(Geometry),TEXT("arena rebuild"));
-            for (auto& Point : Items())
+            Expect(Items(Arena).ContainsByPredicate([](const Spot& P){return IsSuper(P.Kind);})==(Arena==0)
+                && BackAt.Num()==Items(Arena).Num() && (GetNetMode()==NM_DedicatedServer || Tokens.Num()==Items(Arena).Num()),
+                TEXT("Temple bonus layout follows arena changes"));
+            for (auto& Point : Items(Arena))
             {
                 FHitResult Floor;
                 Expect(GetWorld()->LineTraceSingleByChannel(Floor,Point.Floor+FVector(0,0,30),Point.Floor-FVector(0,0,20),ECC_WorldStatic),
@@ -420,7 +456,7 @@ void ARelayState::TestTick()
             PC->ThirdPerson=false;
             GM->BeginMatch(DM,3,50,5,0,0);
             SetPhase(Live,300);
-            BackAt.Init(Now()+60,Items().Num());
+            BackAt.Init(Now()+60,Items(Arena).Num());
             TestTime=Now()+.1f;
             break;
         case 20:
@@ -502,7 +538,7 @@ void ARelayState::TestTick()
             Expect(A->Rounds[Orb]==0 && A->Kit==Orb && A->Owns(Orb) && A->ReloadEnd>Now(),TEXT("empty Nova starts reload and stays equipped"));
             GM->BeginMatch(DM,3,50,5,0,0);
             SetPhase(Live,300);
-            BackAt.Init(Now()+60,Items().Num());
+            BackAt.Init(Now()+60,Items(Arena).Num());
             Key(EKeys::W,true);
             TestTime=Now()+.34f;
             break;
@@ -679,7 +715,7 @@ void ARelayState::TestTick()
             Expect(A->GetVelocity().Z>200 && !A->Hopping && A->JumpBufferedUntil<0,TEXT("buffer consumes one early tap"));
             GM->BeginMatch(DM,3,50,5,0,0);
             SetPhase(Live,300);
-            BackAt.Init(Now()+60,Items().Num());
+            BackAt.Init(Now()+60,Items(Arena).Num());
             TestTime=Now()+.18f;
             break;
         }
@@ -718,7 +754,7 @@ void ARelayState::TestTick()
             Expect(A->Rounds[Orb]==1 && A->GetActorLocation().Z>415 && A->HP>80 && A->HP<100,TEXT("early rocket tap gives lift and reduced damage"));
             GM->BeginMatch(DM,3,50,5,0,0);
             SetPhase(Live,300);
-            BackAt.Init(Now()+60,Items().Num());
+            BackAt.Init(Now()+60,Items(Arena).Num());
             A->SetActorLocation({1150,950,94});
             A->First();
             PC->SetControlRotation(FRotator::ZeroRotator);
@@ -738,7 +774,7 @@ void ARelayState::TestTick()
             Key(EKeys::SpaceBar,false);
             GM->BeginMatch(DM,3,50,5,0,0);
             SetPhase(Live,300);
-            BackAt.Init(Now()+60,Items().Num());
+            BackAt.Init(Now()+60,Items(Arena).Num());
             A->SetActorLocation({2160,2220,94});
             A->First();
             PC->SetControlRotation(FRotator(0,-90,0));
@@ -775,7 +811,7 @@ void ARelayState::TestTick()
         {
             GM->BeginMatch(DM,3,50,5,0,0);
             SetPhase(Live,300);
-            BackAt.Init(Now()+60,Items().Num());
+            BackAt.Init(Now()+60,Items(Arena).Num());
             for (auto* Bot : Roster())
                 if (Bot->Bot) Bot->ThinkAt=Bot->MoveAt=1.e6f;
             PC->SetControlRotation(FRotator::ZeroRotator);
@@ -830,7 +866,7 @@ void ARelayState::TestTick()
             Expect(StraightDistance>850 && Distance>StraightDistance*1.12,TEXT("longer coordinated jump in world"));
             GM->BeginMatch(DM,3,50,5,0,0);
             SetPhase(Live,300);
-            BackAt.Init(Now()+60,Items().Num());
+            BackAt.Init(Now()+60,Items(Arena).Num());
             A->SetActorLocation({1480,0,94});
             PC->SetControlRotation(FRotator::ZeroRotator);
             TestTime=Now()+.15f;
@@ -931,7 +967,7 @@ void ARelayState::TestTick()
             }
             GM->BeginMatch(DM,3,50,5,0,0);
             SetPhase(Live,300);
-            BackAt.Init(Now()+60,Items().Num());
+            BackAt.Init(Now()+60,Items(Arena).Num());
             PC->SetControlRotation(FRotator::ZeroRotator);
             Key(EKeys::W,true);
             TestTime=Now()+.35f;
@@ -950,7 +986,7 @@ void ARelayState::TestTick()
             Key(EKeys::W,false);
             GM->BeginMatch(DM,3,50,5,0,0);
             SetPhase(Live,300);
-            BackAt.Init(Now()+60,Items().Num());
+            BackAt.Init(Now()+60,Items(Arena).Num());
             PC->SetControlRotation(FRotator::ZeroRotator);
             TestTime=Now()+.12f;
             break;
@@ -1002,7 +1038,7 @@ void ARelayState::TestTick()
             Key(EKeys::SpaceBar,false);
             GM->BeginMatch(DM,3,50,5,0,0);
             SetPhase(Live,300);
-            BackAt.Init(Now()+60,Items().Num());
+            BackAt.Init(Now()+60,Items(Arena).Num());
             A->SetActorLocation({-2700,0,94});
             PC->SetControlRotation(FRotator::ZeroRotator);
             Key(EKeys::W,true);
@@ -1027,7 +1063,7 @@ void ARelayState::TestTick()
             Key(EKeys::SpaceBar,false);
             GM->BeginMatch(DM,3,50,5,0,0);
             SetPhase(Live,300);
-            BackAt.Init(Now()+60,Items().Num());
+            BackAt.Init(Now()+60,Items(Arena).Num());
             TestTime=Now()+.15f;
             break;
         }
@@ -1111,7 +1147,7 @@ void ARelayState::TestTick()
             if (Failed) return;
             GM->BeginMatch(DM,3,50,5,0,0);
             SetPhase(Live,300);
-            BackAt.Init(Now()+60,Items().Num());
+            BackAt.Init(Now()+60,Items(Arena).Num());
             TestTime=Now()+.15f;
             break;
         }
@@ -1187,7 +1223,7 @@ void ARelayState::TestTick()
             if (Failed) return;
             GM->BeginMatch(DM,3,50,5,0,0);
             SetPhase(Live,300);
-            BackAt.Init(Now()+60,Items().Num());
+            BackAt.Init(Now()+60,Items(Arena).Num());
             TestTime=Now()+.15f;
             break;
         }

@@ -172,7 +172,7 @@ void ARelayState::NewRound()
     Round++;
     Banner.Empty();
     Feed.Empty();
-    BackAt.Init(0, Items().Num());
+    BackAt.Init(0, Items(Arena).Num());
     bContested = false;
     SetPhase(Ready, 3);
     for (TActorIterator<ARelayOrb> It(GetWorld()); It; ++It) It->Destroy();
@@ -336,7 +336,7 @@ void ARelayState::Tick(float Dt)
         const bool Show = BackAt.IsValidIndex(i) && Clock >= BackAt[i];
         if (Show != Token->IsVisible()) Token->SetVisibility(Show, true);
         if (!Show) continue;
-        const auto& SpotInfo=Items()[i];
+        const auto& SpotInfo=Items(Built)[i];
         if (SpotInfo.Kind==Core)
         {
             Token->SetWorldLocationAndRotation(SpotInfo.Floor+FVector(0,0,83+9*FMath::Sin(3*Clock+i)),FRotator(0,85*Clock,0));
@@ -346,7 +346,7 @@ void ARelayState::Tick(float Dt)
         const bool Weapon=SpotInfo.Kind==Rapid || SpotInfo.Kind==Burst || SpotInfo.Kind==Nova;
         const double Wave=FMath::Sin(Clock*1.8+i);
         const double Yaw=(SpotInfo.Floor-Camera).Rotation().Yaw+90.+(Weapon ? 25. : 0.)+6.*Wave;
-        Token->SetWorldLocationAndRotation(SpotInfo.Floor+FVector(0,0,99+7*Wave),
+        Token->SetWorldLocationAndRotation(SpotInfo.Floor+FVector(0,0,(IsSuper(SpotInfo.Kind) ? 127. : 99.)+7*Wave),
             FRotator(Weapon ? 6.+2.*Wave : 0.,Yaw,0));
     }
 #if !UE_BUILD_SHIPPING
@@ -386,13 +386,26 @@ void ARelayState::Tick(float Dt)
                 {
                     if (auto* Host=Cast<ARunner>(GetWorld()->GetFirstPlayerController()->GetPawn()))
                     {
+                        if (Arena==0)
+                        {
+                            Other->HP=100;
+                            Other->Armor=0;
+                            for (const Spot& Point : Items(Arena))
+                            {
+                                if (!IsSuper(Point.Kind)) continue;
+                                Other->SetActorLocation(Point.Floor+FVector(0,0,94));
+                                Other->Pickup();
+                            }
+                            ForceNetUpdate();
+                            Other->ForceNetUpdate();
+                        }
                         for (auto* Pilot : {Host,Other})
                         {
-                            const int Index=Items().IndexOfByPredicate([&](const Spot& Item)
+                            const int Index=Items(Arena).IndexOfByPredicate([&](const Spot& Item)
                                 { return Item.Kind==Rapid && (Item.Floor.X<0)==(Pilot==Host); });
                             if (Index==INDEX_NONE) continue;
                             Pilot->GetCharacterMovement()->StopMovementImmediately();
-                            Pilot->SetActorLocation(Items()[Index].Floor+FVector(0,0,94));
+                            Pilot->SetActorLocation(Items(Arena)[Index].Floor+FVector(0,0,94));
                             Pilot->Pickup();
                         }
                         UE_LOG(LogTemp,Display,TEXT("RR NETWORK HOST pickup=%d kept=%d hint=%d"),
@@ -523,6 +536,19 @@ void ARelayState::Tick(float Dt)
             }
             if (P && TestStep==12 && Playing>3.7)
             {
+                if (Arena==0)
+                {
+                    int Waiting=0;
+                    for (int i=0; i<Items(Arena).Num(); ++i)
+                        if (IsSuper(Items(Arena)[i].Kind) && BackAt.IsValidIndex(i) && BackAt[i]>Clock+50) ++Waiting;
+                    UE_LOG(LogTemp,Display,TEXT("RR NETWORK TEMPLE hp=%d armor=%d cooldowns=%d"),P->HP,P->Armor,Waiting);
+                    if (P->HP!=200 || P->Armor!=100 || Waiting!=2)
+                    {
+                        UE_LOG(LogTemp,Error,TEXT("RR FAIL network temple pickups"));
+                        FPlatformMisc::RequestExitWithStatus(false,1);
+                        return;
+                    }
+                }
                 UE_LOG(LogTemp,Display,TEXT("RR NETWORK CLIENT crouched=%d"),int(P->bIsCrouched));
                 PC->InputKey(FInputKeyEventArgs::CreateSimulated(EKeys::LeftControl,IE_Released,0.f));
                 TestStep++;
