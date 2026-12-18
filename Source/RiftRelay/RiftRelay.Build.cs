@@ -6,5 +6,7 @@ public class RiftRelay : ModuleRules
     {
         PCHUsage = PCHUsageMode.UseExplicitOrSharedPCHs;
         PublicDependencyModuleNames.AddRange(new[] { "Core", "CoreUObject", "Engine", "InputCore", "AIModule", "SlateCore" });
+        PrivateDependencyModuleNames.AddRange(new[] { "CoreOnline", "OnlineSubsystem", "OnlineSubsystemUtils" });
+        AddEngineThirdPartyPrivateStaticDependencies(target, "Steamworks");
     }
 }

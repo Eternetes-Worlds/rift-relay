@@ -69,6 +69,16 @@ void ARelayMode::StartPlay()
     auto* S = GetGameState<ARelayState>();
     S->bTest = FParse::Param(FCommandLine::Get(), TEXT("RRTest"));
     S->bAuto = FParse::Param(FCommandLine::Get(), TEXT("RRPlay"));
+#if !UE_BUILD_SHIPPING
+    // Exercise the same late listen used by the Steam host using two local processes.
+    if (S->bAuto && GetNetMode()==NM_Standalone && FParse::Param(FCommandLine::Get(),TEXT("RRNetCheck")) &&
+        FParse::Param(FCommandLine::Get(),TEXT("RRTestListen")))
+    {
+        FURL URL=GetWorld()->URL;
+        FParse::Value(FCommandLine::Get(),TEXT("port="),URL.Port);
+        if (!GetWorld()->Listen(URL)) { FPlatformMisc::RequestExitWithStatus(false,1); return; }
+    }
+#endif
     if (S->bTest || S->bAuto || IsRunningDedicatedServer())
     {
         int32 R = 0, N = 5, L = 0, T = 5, Map = 0, Level = NormalBots;
@@ -764,11 +774,17 @@ void ARelayState::Tick(float Dt)
             }
             if (P && TestStep==38 && Elapsed>TestTime)
             {
-                Tap(EKeys::SpaceBar);
-                Tap(EKeys::LeftMouseButton);
+                PC->InputKey(FInputKeyEventArgs::CreateSimulated(EKeys::SpaceBar,IE_Pressed,1.f));
+                TestTime=Elapsed+.052;
                 TestStep++;
             }
-            const bool Passed=P && TestStep==39 && P->Rounds[Orb]==2 && P->GetActorLocation().Z>410;
+            if (P && TestStep==39 && Elapsed>TestTime)
+            {
+                Tap(EKeys::LeftMouseButton);
+                PC->InputKey(FInputKeyEventArgs::CreateSimulated(EKeys::SpaceBar,IE_Released,0.f));
+                TestStep++;
+            }
+            const bool Passed=P && TestStep==40 && P->Rounds[Orb]==2 && P->GetActorLocation().Z>410;
             if (Passed || Elapsed>48)
             {
                 if (!Passed) UE_LOG(LogTemp,Error,TEXT("RR FAIL network step=%d"),TestStep);

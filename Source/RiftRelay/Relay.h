@@ -157,6 +157,7 @@ class ARelayMode : public AGameModeBase
     GENERATED_BODY()
 public:
     ARelayMode();
+    virtual void PreLogin(const FString& Options, const FString& Address, const FUniqueNetIdRepl& UniqueId, FString& Error) override;
     virtual void InitGameState() override;
     virtual void StartPlay() override;
     virtual AActor* ChoosePlayerStart_Implementation(AController* Player) override;
@@ -255,6 +256,7 @@ public:
     virtual void BeginPlay() override;
     virtual void UpdateRotation(float DeltaTime) override;
     virtual bool InputKey(const FInputKeyEventArgs& Params) override;
+    bool PrimaryPressed=false, PrimaryHeld=false, PrimaryReleased=false;
     virtual void FlushPressedKeys() override;
     virtual bool ShouldFlushKeysWhenViewportFocusChanges() const override { return true; }
     void MouseMode();

@@ -1500,6 +1500,53 @@ void ARelayState::TestTick()
                 Respawn(A);
             }
             if (Failed) return;
+            GM->BeginMatch(DM,3,50,5,0);
+            SetPhase(Live,300);
+            BackAt.Init(Now()+60,Items(Arena).Num());
+            TurnIndex=0;
+            TestTime=Now()+.16f;
+            break;
+        }
+        // A separate frame for takeoff, then a short click while space is still down.
+        case 105:
+        {
+            Respawn(A);
+            const int Tools[]={Orb,Fan,Orb,Fan,Eagle,Pulse,Blade,Orb,Fan};
+            const int Tool=Tools[TurnIndex];
+            A->Rounds[Tool]=Magazine[Tool].Size;
+            A->Equip(Tool);
+            A->ShotAt=-10;
+            PC->SetControlRotation(FRotator(-89,0,0));
+            TestTime=Now()+.14f;
+            break;
+        }
+        case 106:
+            if (TurnIndex>=7) A->FireAt=Now()+.26f;
+            Key(EKeys::SpaceBar,true);
+            TestTime=Now()+(TurnIndex<2 ? .001f : TurnIndex<4 ? .11f : .042f);
+            break;
+        case 107:
+            if (A->GetVelocity().Z<=0 && Now()<TestTime+.12f) { TestStep=107; break; }
+            Expect(A->GetVelocity().Z>0,TEXT("holding space lifts before click"));
+            PC->InputKey(FInputKeyEventArgs::CreateSimulated(EKeys::LeftMouseButton,
+                TurnIndex==3 ? IE_DoubleClick : IE_Pressed,1.f));
+            Key(EKeys::LeftMouseButton,false);
+            TestTime=Now()+.075f;
+            break;
+        case 108:
+            Key(EKeys::SpaceBar,false);
+            TestTime=Now()+.33f;
+            break;
+        case 109:
+        {
+            const int Tool=A->Kit;
+            UE_LOG(LogTemp,Display,TEXT("RR STAGGER trial=%d tool=%d z=%.1f ammo=%d shot=%.2f"),TurnIndex,Tool,A->GetActorLocation().Z,A->Rounds[Tool],A->ShotAt);
+            Expect(A->ShotKit==Tool && A->ShotAt>0 && (Tool==Blade || A->Rounds[Tool]==Magazine[Tool].Size-1),
+                TEXT("space then short click fires exactly once"));
+            Expect(!A->Firing && A->QueuedUntil<0 && (Tool!=Orb || A->GetVelocity().Z>450),
+                TEXT("staggered click clears and Nova boosts"));
+            if (Failed) return;
+            if (++TurnIndex<9) { TestStep=105; break; }
             UE_LOG(LogTemp, Display, TEXT("RR TEST COMPLETE"));
             bTest = false;
             FPlatformMisc::RequestExit(false);
