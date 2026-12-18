@@ -21,7 +21,7 @@ using namespace Relay;
 void ARelayPC::BeginPlay()
 {
     Super::BeginPlay();
-    if (IsLocalController()) MouseMode();
+    if (IsLocalController()) { MouseMode(); AttachMouse(); }
 }
 
 bool ARelayPC::Menu() const
@@ -70,6 +70,12 @@ bool ARelayPC::InputKey(const FInputKeyEventArgs& Args)
     // Return handled to the viewport. The menu still uses normal Slate mouse input.
     if (Args.Key==EKeys::LeftMouseButton && !bShowMouseCursor && !Menu())
     {
+#if !UE_BUILD_SHIPPING
+        // Exercise the real Windows path with the viewport event deliberately lost.
+        static const bool DropClick=FParse::Param(FCommandLine::Get(),TEXT("RRMouseCheck")) &&
+            FParse::Param(FCommandLine::Get(),TEXT("RRDropClick"));
+        if (DropClick && GetNetMode()==NM_Standalone) return true;
+#endif
         if (Args.Event==IE_Pressed || Args.Event==IE_DoubleClick) PrimaryPressed=PrimaryHeld=true;
         if (Args.Event==IE_Released) { PrimaryReleased=true; PrimaryHeld=false; }
         Super::InputKey(Args);
@@ -82,6 +88,7 @@ void ARelayPC::FlushPressedKeys()
 {
     Super::FlushPressedKeys();
     PrimaryPressed=PrimaryHeld=PrimaryReleased=false;
+    NativePressed=NativeReleased=false;
     Spinning=false;
     LastStrafe=0;
     if (auto* P = Cast<ARunner>(GetPawn()))
@@ -248,9 +255,16 @@ void ARelayPC::PlayerTick(float Delta)
 {
     Super::PlayerTick(Delta);
     if (!IsLocalController()) return;
-    const bool Clicked=PrimaryPressed;
-    const bool Released=PrimaryReleased && !PrimaryHeld;
-    PrimaryPressed=PrimaryReleased=false;
+    // A native click supplements a missing edge only. The same click normally
+    // arrives via both routes and must not spend two rounds or start autofire.
+    const bool RawTap=NativePressed && !PrimaryPressed && !PrimaryHeld;
+    const bool Clicked=PrimaryPressed || RawTap;
+    const bool Released=RawTap || (PrimaryReleased && !PrimaryHeld) || (NativeReleased && PrimaryHeld);
+    if (Released) PrimaryHeld=false;
+    if (NativePressed || PrimaryPressed)
+        UE_LOG(LogTemp,Log,TEXT("RR primary t=%.3f viewport=%d native=%d recovered=%d pitch=%.2f"),
+            GetWorld()->GetTimeSeconds(),int(PrimaryPressed),int(NativePressed),int(RawTap),GetControlRotation().GetNormalized().Pitch);
+    PrimaryPressed=PrimaryReleased=NativePressed=NativeReleased=false;
     auto* S = GetWorld()->GetGameState<ARelayState>();
     auto* P = Cast<ARunner>(GetPawn());
     if (!S || !P) return;
@@ -792,12 +806,19 @@ void ARunner::CalcCamera(float Dt, FMinimalViewInfo& Out)
         {
             FHitResult HitResult;
             const auto Begin = Out.Location;
-            // Look over the firing shoulder so the backpack doesn't hide the weapon.
-            const auto End = Begin + Out.Rotation.RotateVector(FVector(-285,211,82));
+            // Centered chase camera. Orbit above the player for downward aim,
+            // without swinging past vertical when the crosshair points at the floor.
+            const double Pitch=FRotator::NormalizeAxis(Out.Rotation.Pitch);
+            const FRotator Orbit(FMath::Max(Pitch,-64.),Out.Rotation.Yaw,0);
+            const auto End = Begin + Orbit.RotateVector(FVector(-620,0,126));
             FCollisionQueryParams Params(SCENE_QUERY_STAT(RelayView),false,this);
             Out.Location = GetWorld()->SweepSingleByChannel(HitResult,Begin,End,FQuat::Identity,ECC_Camera,
                 FCollisionShape::MakeSphere(14),Params) ? HitResult.Location : End;
-            Out.Rotation = (Begin + Out.Rotation.Vector()*1250 - Out.Location).Rotation();
+            const double Arm=FVector::Distance(Out.Location,Begin);
+            // Keep the crosshair at the projected firing ray (see Overlay).
+            // When the camera is overhead, keep the same yaw as the player.
+            Out.Rotation=Orbit;
+            Out.Rotation.Pitch-=FMath::RadiansToDegrees(FMath::Atan2(Arm*.199,3600.+Arm*.98));
 #if !UE_BUILD_SHIPPING
             // The final pickup review frame puts the carried and floating models side by side.
             static const bool Review=FParse::Param(FCommandLine::Get(),TEXT("RRPickupPreview"));
@@ -1255,6 +1276,7 @@ void ARunner::Tick(float Dt)
     if (Bot) Think(Dt);
     if (!Replica) Pickup();
     const float Clock=S->Now();
+    if (SwingUntil>=Clock) ResolveSwing(Clock);
     const bool Tap=QueuedUntil>=Clock;
     const bool Waiting=Tap && Clock<WaitForLiftUntil && GetVelocity().Z<=0;
     const bool Held=(HeavyHeld && Kit==Blade) || (Firing && (Bot || Kit!=Eagle));

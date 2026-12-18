@@ -89,6 +89,15 @@ void ARelayMode::StartPlay()
         FParse::Value(FCommandLine::Get(), TEXT("RRMinutes="), T);
         FParse::Value(FCommandLine::Get(), TEXT("RRDifficulty="), Level);
         BeginMatch(R, N, L > 0 ? L : Survival(R) ? 3 : 15, T, 0, Map, Level);
+#if !UE_BUILD_SHIPPING
+        // Optional starting weapon for solo practice. Subsequent matches use the usual loadout.
+        if (S->bAuto && !N && GetNetMode()==NM_Standalone && FParse::Param(FCommandLine::Get(),TEXT("RRNova")))
+            for (auto* Player : S->Roster())
+            {
+                Player->Rounds[Orb]=Magazine[Orb].Size;
+                Player->Equip(Orb);
+            }
+#endif
     }
 }
 
@@ -392,6 +401,30 @@ void ARelayState::Tick(float Dt)
             FRotator(Weapon ? 6.+2.*Wave : 0.,Yaw,0));
     }
 #if !UE_BUILD_SHIPPING
+    // Interactive regression: hold jump and look straight down. Keep the actual
+    // mouse and viewport path intact, including focus and capture.
+    static const bool MouseCheck=FParse::Param(FCommandLine::Get(),TEXT("RRMouseCheck"));
+    if (MouseCheck && bAuto && GetNetMode()==NM_Standalone && Phase==Live)
+    {
+        auto* PC=Cast<ARelayPC>(GetWorld()->GetFirstPlayerController());
+        auto* P=PC ? Cast<ARunner>(PC->GetPawn()) : nullptr;
+        if (P && !TestStep)
+        {
+            P->Rounds[Orb]=Magazine[Orb].Size;
+            P->Equip(Orb);
+            PC->InputKey(FInputKeyEventArgs::CreateSimulated(EKeys::SpaceBar,IE_Pressed,1.f));
+            UE_LOG(LogTemp,Display,TEXT("RR MOUSE CHECK ready native=%d"),int(PC->Mouse.IsValid()));
+            TestStep++;
+        }
+        if (PC) PC->SetControlRotation(FRotator(-89.99,0,0));
+        const bool Passed=P && P->GetVelocity().Z>1050 && P->Rounds[Orb]<Magazine[Orb].Size;
+        if (Passed || GetWorld()->TimeSeconds>75)
+        {
+            UE_LOG(LogTemp,Display,TEXT("RR MOUSE CHECK passed=%d vz=%.1f"),int(Passed),P ? P->GetVelocity().Z : 0.);
+            bAuto=false;
+            FPlatformMisc::RequestExitWithStatus(false,Passed ? 0 : 1);
+        }
+    }
     static const bool Benchmark=FParse::Param(FCommandLine::Get(),TEXT("RRBenchmark"));
     if (Benchmark && GetNetMode()==NM_Standalone && bAuto)
     {
