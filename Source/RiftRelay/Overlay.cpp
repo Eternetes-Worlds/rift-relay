@@ -132,7 +132,7 @@ void ARelayHUD::BeginPlay()
     Stage=MakeStage(false);
     Halo=MakeStage(true);
     Logo=FImageUtils::ImportFileAsTexture2D(FPaths::ProjectContentDir()/TEXT("UI/RiftRelay.png"));
-    for (int i=0; i<5; ++i)
+    for (int i=0; i<ArenaCount; ++i)
     {
         const FString Path=FPaths::ProjectContentDir()/FString::Printf(TEXT("UI/Arena%d.png"),i);
         ArenaPhotos.Add(FImageUtils::ImportFileAsTexture2D(Path));
@@ -251,7 +251,9 @@ void ARelayHUD::MenuPanel(ARelayPC* PC)
     Label(TEXT("F1 Меню    H Камера    G Герой    R Перезарядка    Ctrl Присед"),X+240,Y+702,16,Pale,.5f);
 
     const TCHAR* Routes[]={TEXT("Сердце и щит     +100    /    60 с"),TEXT("Виадуки над нижними проходами"),
-        TEXT("Колоннады и высокие балконы"),TEXT("Узкие мосты над пропастью"),TEXT("Два форта и обходные пандусы")};
+        TEXT("Колоннады и высокие балконы"),TEXT("Узкие мосты над пропастью"),TEXT("Два форта и обходные пандусы"),
+        TEXT("Два этажа  •  8 на 8  •  TDM и LTS")};
+    static_assert(UE_ARRAY_COUNT(Routes)==ArenaCount);
     const TCHAR* Skill[]={TEXT("Рывок по направлению движения"),TEXT("Метка и возврат в течение 5 с"),TEXT("Шаг вбок или обмен с двойником"),
         TEXT("Оба дуэлянта наносят на 15% больше урона"),TEXT("Шанс заблокировать выстрел 30% • 4 с")};
     const TCHAR* First[]={TEXT("Быстрые рывки и усиление ножа • 6 с"),TEXT("Двойной урон или две сферы Nova • 5 с"),TEXT("Создаёт управляемую ИИ копию на 16 с"),
@@ -348,9 +350,10 @@ void ARelayHUD::Scoreboard(ARelayState* S, ARunner* P)
 {
     auto Players = S->Roster();
     const bool Last=Survival(S->Rule);
-    const float X=WUI/2-332, Y=Last ? 149 : 110;
-    int N = FMath::Min(Players.Num(),12);
-    Box(X,Y,664,126+N*35,Fade(Night,.96f));
+    const int N=FMath::Min(Players.Num(),FortPlayers);
+    const float Row=N>14 ? 31.f : 35.f;
+    const float X=WUI/2-332, Y=Last ? 149.f : 115.f;
+    Box(X,Y,664,126+N*Row,Fade(Night,.96f));
     Box(X,Y,664,4,Sun);
     Label(S->Phase == Results ? S->Banner : FString(RuleName(S->Rule)).ToUpper(),X+24,Y+18,26,Sun);
     Label(TEXT("ИГРОК"),X+24,Y+66,16,Muted);
@@ -368,9 +371,9 @@ void ARelayHUD::Scoreboard(ARelayState* S, ARunner* P)
     for(int i=0;i<N;++i)
     {
         auto* R = Players[i];
-        float Top = Y+92+35*i;
-        Box(X+15,Top,634,32,R == P ? Ink(0x3c5264) : Deep);
-        Box(X+15,Top,4,32,Teams(S->Rule) ? Side(R->Side) : Sun);
+        float Top = Y+92+Row*i;
+        Box(X+15,Top,634,Row-3,R == P ? Ink(0x3c5264) : Deep);
+        Box(X+15,Top,4,Row-3,Teams(S->Rule) ? Side(R->Side) : Sun);
         const bool Out=R->HP<=0;
         Label(R->Alias + (R==P ? TEXT("   /   ВЫ") : TEXT("")),X+29,Top+5,18,Out ? Muted : White);
         Label(Hero(R->Hero),X+190,Top+6,17,Muted);
@@ -386,7 +389,7 @@ void ARelayHUD::Scoreboard(ARelayState* S, ARunner* P)
         Label(Number(R->Wins),X+638,Top+4,20,White,1);
     }
     if (S->Phase==Results)
-        Label(PlayerOwner->HasAuthority()?TEXT("ENTER    НОВЫЙ МАТЧ"):TEXT("ОЖИДАНИЕ ХОСТА"),WUI/2,Y+99+N*35,18,Mint,.5f);
+        Label(PlayerOwner->HasAuthority()?TEXT("ENTER    НОВЫЙ МАТЧ"):TEXT("ОЖИДАНИЕ ХОСТА"),WUI/2,Y+99+N*Row,18,Mint,.5f);
 }
 
 void ARelayHUD::PickupHint(ARelayState* S, ARunner* P, FVector2D Reticle)
@@ -904,11 +907,11 @@ void ARelayHUD::DrawHUD()
             CaptureAt = Time + .25f;
             Pending = true;
         }
-        else if (S->Arena < 4)
+        else if (S->Arena < ArenaCount-1)
         {
             ++S->Arena;
             S->Rebuild();
-            CaptureAt = Time + 1.4f;
+            CaptureAt = Time + (S->Arena==LostFort ? 4.5f : 1.4f);
             Pending = false;
         }
         else FPlatformMisc::RequestExit(false);
@@ -925,6 +928,61 @@ void ARelayHUD::DrawHUD()
     else if (S->Phase == Lobby || !P) Label(TEXT("ОЖИДАНИЕ ХОСТА   /   G   ГЕРОЙ"),WUI*.5,HUI*.5,26,White,.5f);
     else Overlay(S,P);
 #if !UE_BUILD_SHIPPING
+    static const bool FortPreview=FParse::Param(FCommandLine::Get(),TEXT("RRFortPreview"));
+    if (FortPreview && PC->GetNetMode()==NM_Standalone && P && S->Arena==LostFort && S->Phase==Live)
+    {
+        struct FStop { FVector Point; FRotator Facing; const TCHAR* File; };
+        static const FStop Views[]={
+            {{-2200,-4470,694},{5,33,0},TEXT("FortGallery")},
+            {{-3040,-422,94},{8,14,0},TEXT("FortCourt")},
+            {{-2710,1840,94},{13,180,0},TEXT("FortStair")},
+            {{-1370,-4540,94},{4,0,0},TEXT("FortHeart")},
+            {{-280,-4010,94},{2,-62,0},TEXT("FortChapel")},
+            {{-1400,4540,694},{3,0,0},TEXT("FortShield")},
+            {{280,4010,694},{3,116,0},TEXT("FortSanctum")},
+            {{2400,1900,94},{5,44,0},TEXT("FortSpring")},
+            {{-3100,536,94},{11,-155,0},TEXT("FortSentinel")},
+            {{-2980,4160,694},{9,0,0},TEXT("FortMountains")},
+            {{2300,-3850,694},{14,-90,0},TEXT("FortForest")},
+            {{-215,3530,694},{9,-90,0},TEXT("FortSouth")},
+            {{465,-4100,694},{9,91,0},TEXT("FortNorth")},
+            {{0,95,694},{12,8,0},TEXT("FortRose")}
+        };
+        static int Frame=0;
+        static double At=0;
+        if (FScreenshotRequest::IsScreenshotRequested()) return;
+        const double Now=GetWorld()->GetTimeSeconds();
+        if (Frame>=UE_ARRAY_COUNT(Views))
+        {
+            if (!At)
+            {
+                PC->InputKey(FInputKeyEventArgs::CreateSimulated(EKeys::Tab,IE_Pressed,1.f));
+                At=Now+.5;
+            }
+            else if (Now>=At && Frame==UE_ARRAY_COUNT(Views))
+            {
+                FScreenshotRequest::RequestScreenshot(FPaths::ProjectSavedDir()/TEXT("FortRoster.png"),true,false);
+                ++Frame;
+            }
+            else if (Now>At+.25) FPlatformMisc::RequestExit(false);
+            return;
+        }
+        const auto& View=Views[Frame];
+        if (!At)
+        {
+            P->ProtectedUntil=S->Now()+3;
+            P->SetActorLocation(View.Point);
+            PC->SetControlRotation(View.Facing);
+            At=Now+.85;
+        }
+        else if (Now>=At)
+        {
+            FScreenshotRequest::RequestScreenshot(FPaths::ProjectSavedDir()/(FString(View.File)+TEXT(".png")),true,false);
+            ++Frame;
+            At=0;
+        }
+        return;
+    }
     static const bool Motion=FParse::Param(FCommandLine::Get(),TEXT("RRMotionPreview"));
     if (Motion && PC->GetNetMode()==NM_Standalone && P) { MotionPreview(PC,S,P); return; }
     // Aim at the same lineup before shooting, then compare the four rules from one camera.
@@ -1192,7 +1250,7 @@ void ARelayHUD::DrawHUD()
         if (Frame==0)
         {
             FParse::Value(FCommandLine::Get(),TEXT("RRPreviewArena="),PC->Arena);
-            PC->Arena=FMath::Clamp(PC->Arena,0,4);
+            PC->Arena=FMath::Clamp(PC->Arena,0,ArenaCount-1);
         }
         if (Frame == 0 && Time > 3)
         {

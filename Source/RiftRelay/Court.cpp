@@ -12,8 +12,9 @@
 
 using namespace Relay;
 
-const TArray<FVector>& Relay::Starts()
+const TArray<FVector>& Relay::Starts(int Arena)
 {
+    if (Arena==LostFort) return FortStarts();
     static const TArray<FVector> P = {
         {-2840,0,96}, {2840,0,96}, {-2020,1950,96}, {2020,-1950,96},
         {-2020,-1950,96}, {2020,1950,96}, {-450,2000,416}, {450,-2000,416},
@@ -24,6 +25,7 @@ const TArray<FVector>& Relay::Starts()
 
 const TArray<Spot>& Relay::Items(int Arena)
 {
+    if (Arena==LostFort) return FortItems();
     static const TArray<Spot> Spots = {
         {{0,-690,0},Nova,11}, {{0,-1900,320},Shield,17}, {{0,1900,320},Shield,17},
         {{-1600,-1800,0},Med,11}, {{1600,1800,0},Med,11}, {{1600,-1800,0},Med,11}, {{-1600,1800,0},Med,11},
@@ -134,22 +136,8 @@ UStaticMeshComponent* Relay::Shape(AActor* Owner, USceneComponent* Parent, int M
     return Part;
 }
 
-void Relay::BuildCourt(UWorld* World)
+static void BuildOriginalCourt(FRelayCourt& Court,int Map)
 {
-    FActorSpawnParameters Params;
-    auto* State=World->GetGameState<ARelayState>();
-    const int Map=State->Arena;
-    Params.Name=FName(*FString::Printf(TEXT("RelayCourt_%d"),Map));
-    Params.bDeferConstruction = true;
-    auto* Actor = World->SpawnActor<AActor>(Params);
-    State->Geometry=Actor;
-    Actor->SetNetAddressable();
-    Actor->FinishSpawning(FTransform::Identity);
-    auto* Base = NewObject<USceneComponent>(Actor);
-    Base->SetMobility(EComponentMobility::Static);
-    Actor->SetRootComponent(Base);
-    Base->RegisterComponent();
-    FRelayCourt Court{ Actor, Map==0, {} };
     constexpr uint32 Stone=0xeed5ad, InkBlue=0x203858, Dark=0x15233e;
     constexpr uint32 Gold=0xffac38, Teal=0x15828d, Hot=0xf05439;
     const auto Zero = FRotator::ZeroRotator;
@@ -409,6 +397,29 @@ void Relay::BuildCourt(UWorld* World)
                 Court.Add(Cloud+Rot.RotateVector(FVector(0,k*730,0)),{1070,1900,930.-FMath::Abs(k)*308},0xfff8e6,false,Rot,1,true);
         }
     }
+    Court.Add({0,0,0},{10000,10000,10000},Sky,false,Zero,4,true);
+}
+
+void Relay::BuildCourt(UWorld* World)
+{
+    FActorSpawnParameters Params;
+    auto* State=World->GetGameState<ARelayState>();
+    const int Map=State->Arena;
+    Params.Name=FName(*FString::Printf(TEXT("RelayCourt_%d"),Map));
+    Params.bDeferConstruction = true;
+    auto* Actor = World->SpawnActor<AActor>(Params);
+    State->Geometry=Actor;
+    Actor->SetNetAddressable();
+    Actor->FinishSpawning(FTransform::Identity);
+    auto* Base = NewObject<USceneComponent>(Actor);
+    Base->SetMobility(EComponentMobility::Static);
+    Actor->SetRootComponent(Base);
+    Base->RegisterComponent();
+    FRelayCourt Court{ Actor, Map==0, {} };
+    if (Map==LostFort) Court.BuildFort();
+    else BuildOriginalCourt(Court,Map);
+    const auto Zero=FRotator::ZeroRotator;
+    constexpr uint32 Dark=0x15233e, Teal=0x15828d;
     for (auto Spot : Items(Map))
     {
         if (Spot.Kind==Pad) continue;
@@ -417,7 +428,6 @@ void Relay::BuildCourt(UWorld* World)
         Court.Add(Spot.Floor+FVector(0,0,11),{D*.85,D*.85,4},PickupColors[Spot.Kind],false,Zero,2,true);
         Court.Add(Spot.Floor+FVector(0,0,14),{D*.67,D*.67,3},Teal,false,Zero,2);
     }
-    Court.Add({0,0,0},{10000,10000,10000},Sky,false,Zero,4,true);
     for (const auto& Pair : Court.Batches) Pair.Value->RegisterComponent();
 
     if (State->Built>=0) return;
