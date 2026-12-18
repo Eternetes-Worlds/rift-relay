@@ -113,6 +113,10 @@ void ARelayMode::BeginMatch(int RuleId, int Bots, int Target, int Minutes, int H
         if (P->IsLocallyControlled()) P->NextHero = Hero;
     }
     const TCHAR* Names[] = { TEXT("Sable"), TEXT("Mica"), TEXT("Vela"), TEXT("Coda"), TEXT("Pico"), TEXT("Zola"), TEXT("Tephra"), TEXT("Brisk"), TEXT("Oriel") };
+    // Shuffle one complete roster. Small games can roll any hero and five bots include all five.
+    TArray<int,TInlineAllocator<HeroCount>> Picks;
+    for (int i=0;i<HeroCount;++i) Picks.Add(i);
+    for (int i=HeroCount-1;i>0;--i) Picks.Swap(i,FMath::RandRange(0,i));
     for (int i = 0; i < FMath::Clamp(Bots, 0, 9); ++i)
     {
         FActorSpawnParameters Params;
@@ -121,7 +125,7 @@ void ARelayMode::BeginMatch(int RuleId, int Bots, int Target, int Minutes, int H
         P->ID = NextID++;
         P->Bot = true;
         P->Alias = Names[i];
-        P->NextHero = (i / 2 + 1) % HeroCount;
+        P->NextHero = Picks[i%HeroCount];
         P->Side = P->ID % 2;
         P->SpawnDefaultController();
     }
@@ -209,7 +213,13 @@ void ARelayState::Respawn(ARunner* P)
     P->Tracked.Reset();
     P->ReactAt=0;
     P->ResetRounds();
-    P->QueuedOrbUntil = -1;
+    P->CancelShot();
+    P->DiedAt=-1;
+    P->FallDistance=0;
+    P->Route.Reset();
+    P->LootIndex=INDEX_NONE;
+    P->JumpBufferedUntil=-1;
+    P->StopJumping();
     P->Kit = Eagle;
     P->FocusAt = 0;
     P->Hero = P->NextHero;
@@ -230,6 +240,13 @@ void ARelayState::Respawn(ARunner* P)
     P->ForceNetUpdate();
 }
 
+void ARunner::RequestReturn_Implementation()
+{
+    auto* S=GetWorld()->GetGameState<ARelayState>();
+    if (!S || S->Phase!=Live || Survival(S->Rule) || Bot || HP>0 || ReturnAt<=0 || S->Now()<ReturnAt) return;
+    S->Respawn(this);
+}
+
 void ARelayState::Frag(ARunner* Lost, ARunner* By, FAttack Attack, bool Head)
 {
     if (Lost->Replica) { Lost->Effect(Lost->GetActorLocation(),Lost->GetActorLocation(),Elimination); Lost->RemoveCopy(); return; }
@@ -237,6 +254,16 @@ void ARelayState::Frag(ARunner* Lost, ARunner* By, FAttack Attack, bool Head)
     Lost->ClearPower();
     Lost->ReloadEnd=0;
     Lost->Falls++;
+    Lost->CancelShot();
+    Lost->Hopping=false;
+    Lost->StopJumping();
+    Lost->DiedAt=Now();
+    const FVector Origin=Lost->GetActorLocation();
+    FHitResult Floor;
+    const bool Ground=GetWorld()->LineTraceSingleByObjectType(Floor,Origin,Origin-FVector(0,0,3500),
+        FCollisionObjectQueryParams(ECC_WorldStatic));
+    Lost->FallDistance=Ground ? float(Origin.Z-Floor.ImpactPoint.Z) : 900.f;
+    Lost->ForceNetUpdate();
     Lost->Firing = Lost->HeavyHeld = false;
     Lost->AuraUntil=0;
     Lost->ReturnAt = Survival(Rule) ? 0 : Now() + 2;
@@ -359,9 +386,14 @@ void ARelayState::Tick(float Dt)
     if (Benchmark && GetNetMode()==NM_Standalone && bAuto)
     {
         static TArray<float> FrameTimes;
+        static TMap<int,double> Meters;
+        for (auto* Bot: Roster())
+            if (Bot->Bot && Bot->HP>0) Meters.FindOrAdd(Bot->ID)+=Bot->GetVelocity().Size2D()*Dt*.01;
         if (GetWorld()->TimeSeconds>4) FrameTimes.Add(Dt*1000.f);
         if (GetWorld()->TimeSeconds>24 && !FrameTimes.IsEmpty())
         {
+            for (auto Pair:Meters)
+                UE_LOG(LogTemp,Display,TEXT("RR TRAVEL bot=%d meters=%.1f"),Pair.Key,Pair.Value);
             FrameTimes.Sort();
             const int N=FrameTimes.Num();
             UE_LOG(LogTemp,Display,TEXT("RR BENCH frames=%d median=%.2f p95=%.2f p99=%.2f max=%.2f ms audio=%d"),N,
@@ -487,6 +519,25 @@ void ARelayState::Tick(float Dt)
                     Host->ProtectedUntil=Other->ProtectedUntil=0;
                     Host->Charge=22;
                     Other->Charge=100;
+                    TestStep++;
+                }
+                if (TestStep==10 && Other->NextHero==0 && !Other->CopyUntil)
+                {
+                    Other->Hit(400,Other);
+                    TestStep++;
+                }
+                if (TestStep==11 && Other->HP>0)
+                {
+                    UE_LOG(LogTemp,Display,TEXT("RR NETWORK manual return hp=%d ammo=%d"),Other->HP,Other->Rounds[Eagle]);
+                    Other->TeleportTo({-2230,0,96},FRotator::ZeroRotator,false,true);
+                    Other->Rounds[Orb]=3;
+                    Other->Equip(Orb);
+                    Other->ForceNetUpdate();
+                    TestStep++;
+                }
+                if (TestStep==12 && Other->GetVelocity().Z>1050)
+                {
+                    UE_LOG(LogTemp,Display,TEXT("RR NETWORK rocket jump vz=%.0f ammo=%d"),Other->GetVelocity().Z,Other->Rounds[Orb]);
                     TestStep++;
                 }
                 if (!Other->GetCharacterMovement()->IsFalling()) continue;
@@ -684,11 +735,44 @@ void ARelayState::Tick(float Dt)
             }
             if (P && TestStep==32 && !P->Charge && P->AsherMode(Clock)==AsherGuard) TestStep++;
             if (P && TestStep==33 && P->CopyUntil>Clock && !P->PowerMode && P->Hero==Asher) TestStep++;
-            const bool Passed=P && TestStep==34 && P->Hero==2 && !P->CopyUntil && !P->Charge;
+            if (P && TestStep==34 && P->Hero==2 && !P->CopyUntil && !P->Charge)
+            {
+                UE_LOG(LogTemp,Display,TEXT("RR NETWORK COPY step=34 restored=1"));
+                P->ChooseHero(0);
+                TestStep++;
+            }
+            auto Tap=[PC](FKey Key)
+            {
+                PC->InputKey(FInputKeyEventArgs::CreateSimulated(Key,IE_Pressed,1.f));
+                PC->InputKey(FInputKeyEventArgs::CreateSimulated(Key,IE_Released,0.f));
+            };
+            if (P && TestStep==35 && P->HP<=0 && P->DiedAt>=0 && P->ReturnAt>Clock)
+            {
+                Tap(EKeys::SpaceBar);
+                TestStep++;
+            }
+            if (P && TestStep==36 && P->HP<=0 && Clock>P->ReturnAt+.23f)
+            {
+                Tap(EKeys::LeftMouseButton);
+                TestStep++;
+            }
+            if (P && TestStep==37 && P->HP>0 && P->Kit==Orb && P->Rounds[Orb]==3)
+            {
+                PC->SetControlRotation(FRotator(-89,0,0));
+                TestTime=Elapsed+.32;
+                TestStep++;
+            }
+            if (P && TestStep==38 && Elapsed>TestTime)
+            {
+                Tap(EKeys::SpaceBar);
+                Tap(EKeys::LeftMouseButton);
+                TestStep++;
+            }
+            const bool Passed=P && TestStep==39 && P->Rounds[Orb]==2 && P->GetActorLocation().Z>410;
             if (Passed || Elapsed>48)
             {
                 if (!Passed) UE_LOG(LogTemp,Error,TEXT("RR FAIL network step=%d"),TestStep);
-                if (P) UE_LOG(LogTemp,Display,TEXT("RR NETWORK COPY step=%d restored=%d"),TestStep,int(Passed));
+                if (P) UE_LOG(LogTemp,Display,TEXT("RR NETWORK return and combo step=%d passed=%d"),TestStep,int(Passed));
                 UE_LOG(LogTemp,Display,TEXT("RR NETWORK CLIENT phase=%d rule=%d arena=%d pilots=%d items=%d pawn=%s"),Phase,Rule,Built,Roster().Num(),BackAt.Num(),P ? *P->Alias : TEXT("missing"));
                 FPlatformMisc::RequestExitWithStatus(false,Passed ? 0 : 1);
             }
@@ -701,7 +785,7 @@ void ARelayState::Tick(float Dt)
     if (Phase == Live)
     {
         if (!Survival(Rule))
-            for (auto* P : Roster()) if (P->HP <= 0 && Clock >= P->ReturnAt) Respawn(P);
+            for (auto* P : Roster()) if (P->Bot && P->HP<=0 && Clock>=P->ReturnAt) Respawn(P);
         CheckResult();
     }
     if (bTest) TestTick();

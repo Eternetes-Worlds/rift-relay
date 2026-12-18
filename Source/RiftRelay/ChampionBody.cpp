@@ -1,6 +1,7 @@
 #include "ChampionBody.h"
 #include "Relay.h"
 #include "Engine/SkeletalMesh.h"
+#include "Components/StaticMeshComponent.h"
 #include "Materials/MaterialInstanceDynamic.h"
 
 namespace
@@ -91,35 +92,44 @@ void UChampionBody::Pose(const ARunner* Pilot, float Run, float Phase, float Rel
         Move(j+2,To,Rotation);
     };
 
-    const bool Air=Pilot && Pilot->GetCharacterMovement()->IsFalling();
+    const double Air=Pilot ? Pilot->AirBlend : 0.;
+    const double Low=Pilot ? Pilot->CrouchBlend : 0.;
+    const double Landing=Pilot ? FMath::Sin(PI*Pilot->Landing) : 0.;
+    const double Fallen=Pilot ? FMath::SmoothStep(.04,.84,double(Pilot->Collapse)) : 0.;
+    const double Crumple=FMath::Sin(PI*Fallen);
     const float Clock=GetWorld()->GetTimeSeconds();
     const float Lift=Air ? FMath::Clamp(float(Pilot->GetVelocity().Z/790.),-1.f,1.f) : 0;
-    const float Sway=FMath::Sin(Phase)*Run;
+    const float Sway=FMath::Sin(Phase)*Run*(1-Air);
     const float Breathing=(Pilot?.55f:2.f)*FMath::Sin(Clock*2.7f+(Pilot?Pilot->ID:ActiveSuit));
     const double Look=Pilot ? 0. : FMath::Sin(Clock*1.35+ActiveSuit);
-    const bool Low=Pilot && Pilot->bIsCrouched;
     const bool Blade=Pilot && Pilot->LastKit==Relay::Blade;
     const bool Pistol=Pilot && Pilot->LastKit==Relay::Eagle;
     const auto Travel=Pilot ? Pilot->GetActorQuat().UnrotateVector(Pilot->GetVelocity()).GetSafeNormal2D() : FVector::ZeroVector;
-    const FVector Shift(Low ? -9. : 0.,Sway*1.6+Look*1.65,Low ? -1. : -1.5-2.6*Sway*Sway);
-    const auto Turn=FRotator(-Run*6.-(Low?10.:0.)+Breathing,-7.+Sway*5.+Look*4.,-Sway*3.).Quaternion();
+    const FVector Shift(-9*Low-3*Landing+4*Crumple,Sway*2.7+Look*1.65,
+        -1.5-3.8*Sway*Sway-7*Landing-10*Crumple);
+    const auto Turn=FRotator((-Run*8.-Low*13.-5*Landing+Breathing+Reload*5.)*(1-Fallen)+10*Crumple,
+        -7.+Sway*7.+Look*4.+Reload*15.+Fallen*11.,-Sway*4.+Crumple*12.).Quaternion();
     const float Aim=Pilot ? FMath::Clamp(float(FRotator::NormalizeAxis(Pilot->GetBaseAimRotation().Pitch)),-55.f,55.f) : Breathing-5.f;
     Move(Pelvis,At(Pelvis)+Shift,FRotator(0,-Sway*6,0).Quaternion());
     const FVector SpineAt=At(Spine)+Shift;
     Move(Spine,SpineAt,Turn);
     Move(Head,SpineAt+Turn.RotateVector(At(Head)-At(Spine)),
-         FRotator(Aim*.65+Kickback*3,Look*10,-Sway*2-Look*3).Quaternion());
+         FRotator((Aim*.65+Kickback*3)*(1.-Fallen)-12*Reload,Look*10+27*Fallen,-Sway*2-Look*3+9*Fallen).Quaternion());
     for (int Side=0;Side<2;++Side)
     {
         const int Thigh=Side?RThigh:LThigh, Arm=Side?RArm:LArm;
         const double Sign=Side?1.:-1.;
         const float Wave=Sign*Sway;
-        const double Sweep=Low?9.:29.;
-        const double Rise=Air ? 16.+8*Sign*Lift : FMath::Max(0.,-Sign*FMath::Cos(Phase))*Run*(Low?8.:21.);
-        auto Foot=At(Thigh+2)+Travel*(Sweep*Wave)+FVector(Low?Sign*7:0.,Sign*(Low?6.:1.),Rise+(Low?60.:0.));
+        // Plant against the direction of travel. The other foot swings forward clear of the floor.
+        const double Sweep=33.-20*Low;
+        const double Rise=FMath::Max(0.,Sign*FMath::Cos(Phase))*Run*(23.-14*Low);
+        FVector Foot=At(Thigh+2)+Travel*(Sweep*Wave)+FVector(Sign*9*Low,Sign*(Low*7+1),Rise+60*Low);
+        const FVector Tuck=At(Thigh+2)+FVector(Sign*18-4+Lift*6,Sign*6,23+Sign*Lift*11+Sign*7);
+        Foot=FMath::Lerp(Foot,Tuck,Air);
+        Foot=FMath::Lerp(Foot,At(Thigh+2)+FVector(3,Sign*10,Side?10.:1.),Fallen);
         if (!Pilot) Foot+=FVector(Sign*(ActiveSuit==3 ? -9. : 7.),Sign*(ActiveSuit==1 ? 2. : 6.),0);
-        Reach(Thigh,At(Thigh)+Shift,Foot,FVector(1,Sign*(Low?.56:.13),0),
-              FRotator(Air?-16.:FMath::Min(0.,-Rise*.72),Sign*7,0).Quaternion());
+        Reach(Thigh,At(Thigh)+Shift,Foot,FVector(1,Sign*(.13+.48*Low+.27*Fallen),0),
+              FRotator(-16*Air-Rise*.72*(1-Air)+6*Fallen,Sign*(7+22*Fallen),0).Quaternion());
 
         const auto Shoulder=SpineAt+Turn.RotateVector(At(Arm)-At(Spine));
         if (!Pilot)
@@ -134,16 +144,21 @@ void UChampionBody::Pose(const ARunner* Pilot, float Run, float Phase, float Rel
                 FRotator(Wrist.Z>12 ? 116. : 28.,-Sign*21.,-12.*Sign).Quaternion());
             continue;
         }
-        const auto Mount=(Blade ? Pilot->BladeGrip : Pilot->Grip)->GetRelativeTransform();
-        FVector HandAt=Mount.TransformPosition(Blade ? FVector(-1,0,3) : FVector(12,1,0));
-        if (!Side)
-        {
-            HandAt=Pistol || Blade ? FVector(3-19*Wave,-31,Low?-6.:-12.) :
-                Mount.TransformPosition(FVector(30,-11,-1));
-            HandAt=FMath::Lerp(HandAt,FVector(34,1,18),double(Reload));
-        }
-        Reach(Arm,Shoulder,HandAt,FVector(-.5,Sign*.95,-1),
-              FRotator(Side || (!Pistol && !Blade) ? 76. : 14.,-Sign*18.,0).Quaternion());
+        // Solve to the centre of each glove, then move the wrist back along its palm.
+        const auto& Weapon=Pilot->WeaponModels[Pilot->LastKit];
+        const auto Frame=Weapon.Frame->GetRelativeTransform()*
+            (Blade ? Pilot->BladeGrip : Pilot->Grip)->GetRelativeTransform();
+        const FVector Handle=Blade ? FVector(0,0,0) : Pistol ? FVector(-5.65,1,-6) : FVector(-10.6,1,-7);
+        const bool FreeHand=Blade && !Side;
+        const FQuat GripAngle=Frame.GetRotation()*FRotator(Side?85.:75.,Side?-8.:24.,Side?0.:27.).Quaternion();
+        const FVector Palm=Frame.TransformPosition(Side ? Handle : Pilot->SupportPoint);
+        FVector Wrist=FreeHand ? FVector(9-22*Wave,-32-Air*11,1-7*Low+9*Air) :
+            Palm-GripAngle.RotateVector(FVector(1,0,-6));
+        const FVector Resting(1+Sign*3,Sign*(Side ? 56. : 45.),Side ? 5. : -4.);
+        Wrist=FMath::Lerp(Wrist,Resting,Fallen)+FVector(11,Sign*10,9)*Crumple;
+        const auto Open=FRotator(16,-Sign*30,Sign*36).Quaternion();
+        Reach(Arm,Shoulder,Wrist,FVector(-.5,Sign*(.9+.38*Reload),-1+Fallen),
+              FreeHand ? Open : FQuat::Slerp(GripAngle,Open,Fallen));
     }
     ApplyPose(P);
 }

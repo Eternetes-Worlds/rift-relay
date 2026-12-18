@@ -457,6 +457,7 @@ void ARelayState::Rebuild()
     }
     Tokens.Reset();
     BuildCourt(GetWorld());
+    if (HasAuthority()) BuildRoutes();
     Built=Arena;
     UE_LOG(LogTemp,Display,TEXT("RR arena=%d"),Built);
     BuildTokens();

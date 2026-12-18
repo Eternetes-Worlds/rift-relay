@@ -102,13 +102,14 @@ void ARunner::Animate(float Dt)
     const bool Alive=HP>0 && S->Phase!=Lobby;
     if (Alive!=WasAlive)
     {
-        Collapse=0;
-        Lowering=0;
-        LastKit=-1;
+        Lowering=Stride=AirBlend=Landing=0;
+        WasAirborne=false;
+        if (Alive) LastKit=-1;
         WasAlive=Alive;
     }
-    if (!Alive) Collapse=FMath::Min(1.f,Collapse+Dt/.58f);
-    const bool Show=Alive || (Collapse<1 && S->Phase!=Lobby);
+    const float DeathTime=DeathAge(S->Now());
+    Collapse=Alive ? 0.f : FMath::Clamp(DeathTime/.84f,0.f,1.f);
+    const bool Show=Alive || (ShowingDeath(S->Now()) && S->Phase!=Lobby);
     if (Show!=Model->IsVisible()) Model->SetVisibility(Show,true);
 
     // Keep the previous silhouette until the hand drops below the camera.
@@ -121,12 +122,12 @@ void ARunner::Animate(float Dt)
     Body->SetCustomDepthStencilValue(Outline ? Side+1 : 0);
     Body->SetRenderCustomDepth(Outline);
     const double AgeOfShot=GetWorld()->GetTimeSeconds()-ShotAt;
-    if (LastKit<0 || (AgeOfShot<.048 && Kit==ShotKit))
+    if (LastKit<0 || (Alive && AgeOfShot<.048 && Kit==ShotKit))
     {
         Lowering=0;
         LastKit=Kit;
     }
-    else if (LastKit!=Kit)
+    else if (Alive && LastKit!=Kit)
     {
         Lowering=FMath::Min(1.f,Lowering+Dt/float(.10*Handling[LastKit].Draw));
         if (Lowering>=1) LastKit=Kit;
@@ -147,12 +148,8 @@ void ARunner::Animate(float Dt)
             if (!Gun.Frame) Gun=BuildWeapon(Mount,LastKit);
             else Gun.Frame->AttachToComponent(Mount,FAttachmentTransformRules::SnapToTargetIncludingScale);
             FTransform Fit=FTransform::Identity;
-            if (LastKit==Blade)
-                Fit=FirstPerson ? FTransform(FRotator(90,0,90),FVector::ZeroVector) :
-                    FTransform(FRotator::ZeroRotator,FVector(5,0,3),FVector(1.34));
-            else if (!FirstPerson)
-                Fit=FTransform(FRotator::ZeroRotator,LastKit==Eagle ? FVector(19,0,7) : FVector(26,0,7),
-                    FVector(LastKit==Eagle ? 1.31 : 1.28));
+            if (FirstPerson && LastKit==Blade) Fit.SetRotation(FRotator(90,0,90).Quaternion());
+            if (!FirstPerson) Fit.SetScale3D(FVector(LastKit==Blade ? 1.36 : LastKit==Eagle ? 1.31 : 1.18));
             Gun.Frame->SetRelativeTransform(Fit);
             SetAudience(Gun,FirstPerson,BodyShown);
         }
@@ -160,16 +157,23 @@ void ARunner::Animate(float Dt)
     for (int i=0;i<WeaponModels.Num();++i)
     {
         auto* Weapon=WeaponModels[i].Frame.Get();
-        const bool Visible=Show && i==LastKit;
+        const bool Visible=Show && i==LastKit && Collapse<.24f;
         if (Weapon && Visible!=Weapon->IsVisible()) Weapon->SetVisibility(Visible,true);
     }
     const double Shot=LastKit==ShotKit ? AgeOfShot : 10.;
     const double BurstLife=LastKit==Pulse ? .041 : .064;
-    const bool Lit=FirstPerson && !BladeOut && Shot>=0 && Shot<BurstLife;
+    const bool Lit=Alive && LastKit!=Blade && Shot>=0 && Shot<(FirstPerson ? BurstLife : BurstLife+.023);
     if (Lit!=Flash->IsVisible()) Flash->SetVisibility(Lit);
     if (Lit)
     {
         const double Size=(1.-Ease(.008,BurstLife,Shot))*(LastKit==Orb ? 1.65 : LastKit==Fan ? 1.45 : LastKit==Pulse ? .72 : 1.);
+        if (Flash->GetAttachParent()!=Gun.Frame || Flash->bOnlyOwnerSee!=FirstPerson || Flash->bOwnerNoSee)
+        {
+            Flash->AttachToComponent(Gun.Frame,FAttachmentTransformRules::SnapToTargetIncludingScale);
+            Flash->SetOnlyOwnerSee(FirstPerson);
+            Flash->SetOwnerNoSee(false);
+            Flash->SetFirstPersonPrimitiveType(FirstPerson ? EFirstPersonPrimitiveType::FirstPerson : EFirstPersonPrimitiveType::None);
+        }
         const auto Tip=Muzzle(LastKit);
         Flash->SetRelativeTransform(FTransform(FRotator(0,0,FMath::Sin(ShotAt*28)*72),
             Tip,FVector(1,.79,.79)*Size));
@@ -209,13 +213,26 @@ void ARunner::Animate(float Dt)
         return;
     }
     const float Flinch=Alive ? FMath::Sin(PI*FMath::Sqrt(1-Stagger))*Stagger : 0;
-    const float Fall=FMath::SmoothStep(0.f,.80f,Collapse);
-    const float Scale=1-.99f*FMath::SmoothStep(.60f,1.f,Collapse);
+    // The disabled pawn stays at the hit point. Only its suit falls to the floor.
+    const float Fall=FMath::SmoothStep(.11f,.88f,Collapse);
     const float Lean=(ID%2 ? 1 : -1);
-    // Keep the collision capsule authoritative. Flinch, tumble and shrink only the visible suit.
+    const float Buckle=FMath::Sin(PI*Fall);
+    const float Impact=FMath::Sin(PI*FMath::SmoothStep(.82f,1.f,Collapse));
+    const double RestZ=-70.-PoseOffset();
+    const bool Grounded=GetCharacterMovement()->IsMovingOnGround();
+    if (WasAirborne && Grounded) Landing=1.f;
+    WasAirborne=Alive && GetCharacterMovement()->IsFalling();
+    Landing=FMath::Max(0.f,Landing-Dt*4.8f);
+    AirBlend=FMath::FInterpConstantTo(AirBlend,WasAirborne ? 1.f : 0.f,Dt,7.f);
+    CrouchBlend=FMath::FInterpConstantTo(CrouchBlend,Alive && bIsCrouched ? 1.f : 0.f,Dt,8.f);
+    // Compensate for the capsule's instantaneous height change while the legs fold.
+    const double HipZ=-PoseOffset()-60.*CrouchBlend;
+    const double Drop=Alive ? 0. : FloorDrop(DeathTime);
+    // As the body tips, keep the heels above the floor until the back takes the weight.
+    const double Sink=1.-FMath::Cos(.5*PI*Fall);
     Model->SetRelativeTransform(FTransform(
-        FRotator(14*Flinch+88*Fall,Lean*Fall*21,Lean*(10*Flinch+22*Fall)),
-        FVector(-8*Flinch-52*Fall,Lean*18*Fall,PoseOffset()-5*Flinch-(86.+2.*PoseOffset())*Fall*Fall+24*Fall*Scale),FVector(Scale)));
+        FRotator(14*Flinch+88*Fall-7*Buckle-4*Impact,Lean*Fall*17,Lean*(10*Flinch+15*Buckle+6*Fall)),
+        FVector(-8*Flinch-52*Fall,Lean*17*Fall,FMath::Lerp(HipZ,RestZ,Sink)-5*Flinch+4*Buckle+4*Impact-Drop)));
     if (BladeGrip->IsVisible()!=(LastKit==Blade)) BladeGrip->SetVisibility(LastKit==Blade,true);
     // Wind up, cut across the view, then roll the wrist back into guard.
     const float Elapsed=ShotKit==Blade ? float(GetWorld()->TimeSeconds-ShotAt) : 1.f;
@@ -248,7 +265,7 @@ void ARunner::Animate(float Dt)
     const double Shove=Gesture(Time,-.13,.084,.144,.62);
     const double Pump=LastKit==Fan ? FMath::Max(Gesture(Shot,.158,.292,.35,.517)*(1.-Tilt),Rack) : 0.;
     const double Slide=FMath::Max(Gesture(Shot,-.01,.026,.041,LastKit==Eagle?.125:.099),Rack);
-    if (LastKit==Orb)
+    if (LastKit==Orb && Gun.Action)
         Gun.Action->SetRelativeRotation(FRotator(0,0,120*Ease(0,.54,Shot)+180*Ease(.61,.96,Phase)));
     else if (Gun.Action)
         Gun.Action->SetRelativeLocation(FVector(LastKit==Fan ? -5.8*Pump : -(LastKit==Eagle?3.5:3.1)*Slide,0,0));
@@ -261,15 +278,46 @@ void ARunner::Animate(float Dt)
     const FVector Axis=Cell ? FVector(0,-22,-1) : LastKit==Eagle ? FVector(-4,0,-13.7) :
         LastKit==Fan ? FVector(0,0,-12.1) : FVector(2,0,-15.1);
     // Travel down in camera space after clearing the well, including on the canted pistol.
-    const FVector Offset=Axis*Extract+(LastKit==Eagle ? FVector(-3,19,-27) : Cell ? FVector(2,-13,-31) :
-        FVector(-3,11,-29))*Away;
+    const FVector Stow=FirstPerson ? (LastKit==Eagle ? FVector(-3,19,-27) : Cell ? FVector(2,-13,-31) :
+        FVector(-3,11,-29)) : FVector(-10,-5,-9);
+    const FVector Offset=Axis*Extract+Stow*Away;
     if (Gun.Magazine) Gun.Magazine->SetRelativeLocation(Offset);
-    Grip->SetRelativeRotation(FRotator(-56*Dip-25*Fall+Profile.Rise*Liftback+35*Tilt-8*Seat,8*Dip-27*Tilt,14*Dip+39*Tilt+9*Rack));
-    float Run = FMath::Min(1.f,float(GetVelocity().Size2D()/RunSpeed));
-    Step += Dt*Run*17;
-    const double Swing=FMath::Sin(Step)*Run;
+    const float Run=FMath::Min(1.f,float(GetVelocity().Size2D()/RunSpeed));
+    Stride=FMath::FInterpConstantTo(Stride,Alive ? Run : 0.f,Dt,8.f);
+    Step+=Dt*Stride*(18.5f-3*CrouchBlend)*(1-.82f*AirBlend);
+    const double Swing=FMath::Sin(Step)*Stride;
     if (Gloves && !FirstPerson && Gloves->IsVisible()) Gloves->SetVisibility(false);
-    if (!FirstPerson) Body->Pose(this,Run,Step,Tilt,Kick);
+    if (!FirstPerson)
+    {
+        const double Aim=FMath::Clamp(FRotator::NormalizeAxis(GetBaseAimRotation().Pitch),-65.,65.);
+        const double Move=Swing*(1.-AirBlend);
+        const double Bounce=2.2*Move*Move+6*FMath::Sin(PI*Landing);
+        const bool Pistol=LastKit==Eagle;
+        const double Draw=(Drawing ? -1. : 1.)*FMath::Sin(PI*Dip);
+        if (LastKit==Blade)
+        {
+            BladeGrip->AddLocalRotation(FRotator(Aim*.63-12*Move,7*Move,0));
+            BladeGrip->AddRelativeLocation(FVector(7*Move,7*Dip,-Bounce-22*Dip+Aim*.27));
+        }
+        else
+        {
+            // Pivot about the shoulder, then move the same rigid frame the wrists use.
+            const double Pitch=Aim*(1.-Tilt)*(1.-Dip);
+            const FVector Pivot(4, Pistol ? 9. : 14., (Cell ? 42. : 39.)-Bounce);
+            const FVector Carry=FRotator(Pitch,0,0).RotateVector(FVector((Pistol ? 40. : 32.)-Profile.Back*Shove,0,0));
+            const FRotator Rotation(Pitch+Profile.Rise*Liftback-58*Dip+26*Tilt-8*Seat-5*AirBlend,
+                2*Move+20*Draw-21*Tilt+5*Rack,Profile.Roll*Punch+16*Draw+(Cell ? -28 : 38)*Tilt-13*Rack);
+            Grip->SetRelativeLocationAndRotation(Pivot+Carry+FVector(-9*Dip-8*Tilt-2*Pump,
+                1.6*Move+12*Dip+10*Tilt,-21*Dip+8*Tilt+3*Liftback),Rotation);
+            const FVector Fore=Pistol ? FVector(-5.4,-5,-6) : Cell ? FVector(11,-6,-6.8) :
+                LastKit==Fan ? FVector(12-5.8*Pump,-3,-5.7) : FVector(12,-3,-4.8);
+            const FVector Mag=Pistol ? FVector(-6,-3,-13) : Cell ? FVector(2,-13,-2) :
+                LastKit==Fan ? FVector(1,-5,-12) : FVector(4,-3.6,-12);
+            const double Cock=(Pistol || LastKit==Pulse) ? Gesture(Phase,.637,.733,.806,.935) : 0;
+            SupportPoint=FMath::Lerp(FMath::Lerp(Fore,Mag,Take)+Offset,FVector(-5-3*Slide,-5,3),Cock);
+        }
+        Body->Pose(this,Stride,Step,Tilt,Kick);
+    }
     Kick=FMath::Max(0.f,Kick-Dt*7.5f);
     const double Arc=FMath::Sin(PI*Dip);
     const double Bob=GetCharacterMovement()->IsMovingOnGround() ? Swing : 0.;

@@ -194,6 +194,10 @@ void ARunner::Pickup()
         }
         S->BackAt[i] = Clock + SpotInfo.Delay;
         if (!Bot) NotifyPilot(2, SpotInfo.Kind);
+#if !UE_BUILD_SHIPPING
+        static const bool Benchmark=FParse::Param(FCommandLine::Get(),TEXT("RRBenchmark"));
+        if (Benchmark && Bot) UE_LOG(LogTemp,Display,TEXT("RR LOOT bot=%d item=%d index=%d"),ID,int(SpotInfo.Kind),i);
+#endif
         return;
     }
 }
@@ -249,6 +253,7 @@ void ARunner::Shoot(bool Heavy)
     const float Clock = S->Now();
     const int Tool=Kit;
     if (!HasAuthority() || ReloadEnd>0 || !Owns(Tool)) return;
+    CancelShot();
     if (Tool!=Blade)
     {
         if (!Rounds[Tool]) { StartReload(); return; }
@@ -304,7 +309,6 @@ void ARunner::Shoot(bool Heavy)
     }
     if (Tool == Orb)
     {
-        QueuedOrbUntil=-1;
         FActorSpawnParameters Params;
         Params.Owner = this;
         Params.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
@@ -488,7 +492,7 @@ void ARunner::Think(float Dt)
             FVector Aim = Mark->GetActorLocation() - Here - FVector(0,0,ViewOffset());
             if (Kit==Eagle && FMath::FRand()<Skill.HeadChance) Aim.Z+=Mark->HeadOffset();
             if (Kit == Orb) Aim += Mark->GetVelocity() * (Best/3400.) - FVector(0,0,48);
-            const float Spread = Skill.AimError * FMath::Min(6.f, float(2300/FMath::Max(1.,Best)) + 1.55f);
+            const float Spread = Skill.AimError * (Kit==Eagle ? Skill.EagleError : 1.f) * FMath::Min(6.f, float(2300/FMath::Max(1.,Best)) + 1.55f);
             FRotator View = Aim.Rotation() + FRotator(FMath::FRandRange(-Spread,Spread), FMath::FRandRange(-Spread,Spread),0);
             BotView = View;
             Controller->SetControlRotation(View);
@@ -497,38 +501,24 @@ void ARunner::Think(float Dt)
             else if (Charge >= 100) Ability(true);
             else if (Clock >= SkillAt && FMath::FRand() < Skill.SkillChance) Ability(false);
         }
-        if (Clock >= MoveAt || FVector::Dist2D(Goal, Here) < 120 || GetVelocity().Size2D() < 65)
+        const bool Stuck=MoveAt>0 && GetVelocity().Size2D()<70 && Clock>MoveAt-.65f;
+        const bool Taken=S->BackAt.IsValidIndex(LootIndex) && S->BackAt[LootIndex]>Clock;
+        if (Clock>=MoveAt || Taken || Stuck || (Route.IsEmpty() && FVector::Dist2D(Goal,Here)<95))
         {
-            MoveAt = Clock + FMath::FRandRange(1.1f, 2.85f);
-            const int Index = FMath::RandRange(0, Items(S->Arena).Num()-1);
-            Goal = Items(S->Arena)[Index].Floor;
-            if (Mark && FMath::FRand() < .55f)
-                Goal = Mark->GetActorLocation() + FVector(FMath::FRandRange(-830.,830.),FMath::FRandRange(-830.,830.),0);
-            const double LimitX=S->Arena==0 ? 4580. : 2950.;
-            const double LimitY=S->Arena==0 ? 3180. : 2250.;
-            Goal.X = FMath::Clamp(Goal.X,-LimitX,LimitX);
-            Goal.Y = FMath::Clamp(Goal.Y,-LimitY,LimitY);
+            PickRoute(S,Mark);
+            MoveAt=Clock+FMath::FRandRange(.84f,1.14f);
         }
         if (!Mark) Controller->SetControlRotation((Goal-Here).GetSafeNormal2D().Rotation());
-        if (Clock > JumpAt && GetCharacterMovement()->IsMovingOnGround() && (GetVelocity().Size2D() < 230 || FMath::FRand() < .12f))
+        if (Clock>JumpAt && GetCharacterMovement()->IsMovingOnGround() &&
+            (Stuck || (Mark && S->Arena!=3 && FVector::Dist2D(Goal,Here)>850 && FMath::FRand()<.09f)))
         {
             Jump();
-            JumpAt = Clock + .9f;
+            JumpAt=Clock+1.05f;
         }
     }
-    // On Rift, follow a cross lane before taking the perpendicular one.
-    FVector Waypoint=Goal;
-    if (S->Arena==3 && GetCharacterMovement()->IsMovingOnGround())
-    {
-        const double AX=FMath::Abs(Here.X), AY=FMath::Abs(Here.Y);
-        if (AX>=1420 && AY>140 && FMath::Abs(Goal.X)<1420)
-            Waypoint=FVector(Here.X,0,Here.Z);
-        else if (AY>=1400 && AX>150 && FMath::Abs(Goal.Y)<1400)
-            Waypoint=FVector(0,Here.Y,Here.Z);
-        else if (AX>130 && AY<=240) Waypoint.Y=0;
-        else if (AY>120 && AX<=260) Waypoint.X=0;
-    }
-    AddMovementInput((Waypoint-Here).GetSafeNormal2D(),1);
+    while (!Route.IsEmpty() && FVector::DistSquared2D(Goal,Here)<95*95)
+        Goal=Route.Pop(EAllowShrinking::No);
+    AddMovementInput((Goal-Here).GetSafeNormal2D(),1);
 }
 
 namespace

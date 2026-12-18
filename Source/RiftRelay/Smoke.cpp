@@ -53,6 +53,15 @@ void ARelayState::TestTick()
         Runner->Animate(0);
         return Runner->Body->bRenderCustomDepth ? Runner->Body->CustomDepthStencilValue : 0;
     };
+    if (TestStep==0 && FParse::Param(FCommandLine::Get(),TEXT("RRCombo")))
+    {
+        GM->BeginMatch(DM,3,50,5,0);
+        SetPhase(Live,300);
+        BackAt.Init(Now()+60,Items(Arena).Num());
+        TestStep=86;
+        TestTime=Now()+.35f;
+        return;
+    }
     switch (TestStep++)
     {
         case 0:
@@ -308,6 +317,7 @@ void ARelayState::TestTick()
             Expect(!A->AimTarget(Point),TEXT("aim off target"));
             A->GetController()->SetControlRotation(FRotator(-23,0,0));
             A->Select(Blade);
+            B->Hero=1; // Exercise both borrowed Echo powers regardless of bot draw.
             B->Charge=31;
             A->Alternative();
             Expect(A->Hero==B->Hero && A->Charge==100 && B->Charge==31 && !A->UltEnd &&
@@ -1384,6 +1394,110 @@ void ARelayState::TestTick()
                 Expect(Gun.Frame->GetAttachParent()==A->Grip && Gun.Magazine->GetRelativeLocation().IsNearlyZero(),
                     TEXT("third person restores magazine after interrupt"));
                 PC->ThirdPerson=false;
+            }
+            if (Failed) return;
+            GM->BeginMatch(DM,3,50,5,0);
+            SetPhase(Live,300);
+            BackAt.Init(Now()+60,Items(Arena).Num());
+            TestTime=Now()+.15f;
+            break;
+        }
+        // Dispatch both edges through the actual input stack in a single frame, in both orders.
+        case 86: case 88: case 90: case 92: case 94: case 96: case 98:
+        {
+            const int Trial=(TestStep-87)/2;
+            const int Tools[]={Orb,Eagle,Pulse,Fan,Blade,Eagle,Orb};
+            const int Tool=Tools[Trial];
+            if (Trial!=0) Respawn(A);
+            A->Armor=0;
+            A->Rounds[Tool]=Magazine[Tool].Size;
+            A->Equip(Tool);
+            A->ShotAt=-10;
+            if (Trial==5) A->FireAt=Now()+.09f;
+            PC->SetControlRotation(FRotator(Tool==Orb ? -89 : 30,0,0));
+            if (Trial%2) Key(EKeys::LeftMouseButton,true);
+            Key(EKeys::SpaceBar,true);
+            if (!(Trial%2)) Key(EKeys::LeftMouseButton,true);
+            Key(EKeys::LeftMouseButton,false);
+            Key(EKeys::SpaceBar,false);
+            TestTime=Now()+.36f;
+            break;
+        }
+        case 87: case 89: case 91: case 93: case 95: case 97: case 99:
+        {
+            const int Tool=A->Kit;
+            UE_LOG(LogTemp,Display,TEXT("RR COMBO tool=%d z=%.1f ammo=%d shot=%.2f"),Tool,A->GetActorLocation().Z,A->Rounds[Tool],A->ShotAt);
+            Expect(A->ShotKit==Tool && A->ShotAt>0 && (Tool==Blade || A->Rounds[Tool]==Magazine[Tool].Size-1),
+                TEXT("jump and quick click fire exactly once"));
+            Expect(A->GetActorLocation().Z>(Tool==Orb ? 325 : 160),TEXT("jump and fire retain lift"));
+            if (Failed || TestStep<100) break;
+            GM->BeginMatch(TDM,5,50,5,0);
+            SetPhase(Live,300);
+            TestTime=Now()+.16f;
+            break;
+        }
+        case 100:
+        {
+            TSet<int> Heroes;
+            for (auto* CPU:Players) if (CPU->Bot) Heroes.Add(CPU->Hero);
+            Expect(Heroes.Num()==HeroCount && Heroes.Contains(RollHero),TEXT("five bots cover all heroes"));
+            Expect(BotProfiles[1].EagleError>BotProfiles[2].EagleError &&
+                BotProfiles[0].EagleError>BotProfiles[1].EagleError,TEXT("bot pistol spread follows difficulty"));
+            for (const auto Kind : {Rapid,Med,Shield})
+            {
+                BackAt.Init(Now()+30,Items(Arena).Num());
+                int Index=Items(Arena).IndexOfByPredicate([&](const Spot& SpotInfo){return SpotInfo.Kind==Kind;});
+                BackAt[Index]=0;
+                B->HP=30;
+                B->Armor=0;
+                B->SetActorLocation(Items(Arena)[Index].Floor+FVector(180,0,92));
+                B->PickRoute(this,nullptr);
+                Expect(B->LootIndex==Index,TEXT("AI routes to available useful pickup"));
+                B->SetActorLocation(Items(Arena)[Index].Floor+FVector(0,0,92));
+                B->Pickup();
+                Expect(BackAt[Index]>Now() && (Kind==Rapid ? B->Owns(Pulse) : Kind==Med ? B->HP==65 : B->Armor==50),
+                    TEXT("AI collects weapon, health or armor"));
+                B->PickRoute(this,nullptr);
+                Expect(B->LootIndex==INDEX_NONE,TEXT("AI skips unavailable pickup"));
+            }
+            A->ProtectedUntil=0;
+            A->Hit(300,B);
+            A->RequestReturn();
+            Expect(!A->HP && A->DiedAt>=0 && A->ReturnAt>Now(),TEXT("manual return respects two second cooldown"));
+            TestTime=Now()+1.f;
+            break;
+        }
+        case 101:
+            Expect(!A->HP && A->Model->IsVisible() && A->Collapse>=1 && A->Model->GetRelativeScale3D().X>.99,
+                TEXT("full sized fallen body rests after death"));
+            TestTime=Now()+1.2f;
+            break;
+        case 102:
+            Expect(!A->HP && A->ReturnAt<Now(),TEXT("no automatic human respawn"));
+            Key(EKeys::LeftMouseButton,true);
+            Key(EKeys::LeftMouseButton,false);
+            TestTime=Now()+.16f;
+            break;
+        case 103:
+            Expect(A->HP==100 && A->DiedAt<0 && A->Rounds[Eagle]==7 && !A->Collapse,TEXT("respawn click consumed and body restored"));
+            A->ProtectedUntil=0;
+            A->Hit(300,B);
+            A->ReturnAt=Now()-.01f;
+            Key(EKeys::SpaceBar,true);
+            Key(EKeys::SpaceBar,false);
+            TestTime=Now()+.16f;
+            break;
+        case 104:
+        {
+            Expect(A->HP==100 && !A->Hopping && !A->GetCharacterMovement()->IsFalling(),TEXT("space respawn without accidental jump"));
+            for (int Mode : {LMS,LTS})
+            {
+                Rule=Mode;
+                A->ProtectedUntil=0;
+                A->Hit(300,B);
+                A->RequestReturn();
+                Expect(!A->HP && !A->ReturnAt,TEXT("survival blocks manual return"));
+                Respawn(A);
             }
             if (Failed) return;
             UE_LOG(LogTemp, Display, TEXT("RR TEST COMPLETE"));

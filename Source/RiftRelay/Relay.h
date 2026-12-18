@@ -38,12 +38,12 @@ namespace Relay
     constexpr float CopySeconds=10.f;
     struct FBotProfile
     {
-        float ThinkSeconds, Reaction, AimError, TriggerChance, HeadChance, EagleInterval, Cadence, SkillChance;
+        float ThinkSeconds, Reaction, AimError, EagleError, TriggerChance, HeadChance, EagleInterval, Cadence, SkillChance;
     };
     constexpr FBotProfile BotProfiles[]={
-        {.245f,.44f,1.42f,.58f,.04f,.95f,2.7f,.025f},
-        {.165f,.23f,1.04f,.78f,.15f,.67f,2.05f,.045f},
-        {.100f,.11f,.68f,.93f,.34f,.49f,1.48f,.065f}
+        {.245f,.44f,1.46f,1.32f,.58f,.04f,.95f,2.7f,.025f},
+        {.165f,.23f,1.14f,1.23f,.75f,.09f,.71f,2.05f,.045f},
+        {.100f,.11f,.68f,1.04f,.93f,.34f,.49f,1.48f,.065f}
     };
     constexpr int Levels=UE_ARRAY_COUNT(BotProfiles);
     constexpr int NormalBots=1;
@@ -230,6 +230,11 @@ public:
     void Respawn(ARunner* Runner);
     void CheckResult();
     void SetPhase(int Value, float Duration);
+    // Ground routes shared by all bots, rebuilt only when the court changes.
+    TArray<FVector> Waypoints;
+    TArray<TArray<int32>> Links;
+    void BuildRoutes();
+    bool ClearRoute(FVector From, FVector To) const;
     void TestTick();
     bool bContested = false;
     bool bTest = false;
@@ -399,13 +404,19 @@ public:
         return Mode==Relay::AsherGuard ? .55 : Mode==Relay::AsherSurge ? 1.45 : 1.;
     }
     UPROPERTY(Replicated) float ReturnAt = 0;
+    UPROPERTY(Replicated) float DiedAt = -1;
+    UPROPERTY(Replicated) float FallDistance = 0;
+    UFUNCTION(Server, Reliable) void RequestReturn();
+    float DeathAge(float Clock) const { return HP<=0 && DiedAt>=0 ? FMath::Max(0.f,Clock-DiedAt) : 100.f; }
+    double FloorDrop(float Age) const;
+    bool ShowingDeath(float Clock) const { return DeathAge(Clock)<3.6f; }
     UPROPERTY(Replicated) float ProtectedUntil = 0;
     UPROPERTY(Replicated) bool Bot = false;
     UPROPERTY(Replicated) FVector Anchor = FVector::ZeroVector;
     UPROPERTY(Replicated) float AnchorUntil = 0;
     UPROPERTY(Transient) TObjectPtr<UStaticMeshComponent> Beacon;
 
-    UFUNCTION(Server, Reliable) void Trigger(bool Down, bool Cancel, bool Heavy=false);
+    UFUNCTION(Server, Reliable) void Trigger(bool Down, bool Cancel, bool Heavy=false, bool WithJump=false);
     UFUNCTION(Server, Reliable) void Select(int32 Choice);
     UFUNCTION(Server, Reliable) void Ability(bool Ultimate);
     UFUNCTION(Server, Reliable) void ChooseHero(int32 Choice);
@@ -442,10 +453,16 @@ public:
     void Skill();
     void Ultimate();
     bool Firing = false, HeavyHeld = false, Hopping = false;
-    float QueuedOrbUntil = -1;
+    float QueuedUntil=-1, WaitForLiftUntil=-1;
+    bool QueuedHeavy=false;
+    void CancelShot() { QueuedUntil=WaitForLiftUntil=-1; QueuedHeavy=false; }
     float JumpBufferedUntil = -1;
     float FireAt = 0, PadAt = 0, ThinkAt = 0, MoveAt = 0, JumpAt = 0;
     FVector Goal = FVector::ZeroVector;
+    TArray<FVector> Route;
+    int LootIndex=INDEX_NONE;
+    void PickRoute(ARelayState* S, ARunner* Mark);
+    float LootValue(Relay::Item Kind) const;
     TWeakObjectPtr<ARunner> Tracked;
     float ReactAt=0;
     FRotator BotView = FRotator::ZeroRotator;
@@ -454,7 +471,9 @@ public:
     int HintKit = INDEX_NONE;
     FString PickupLabel() const;
     int LastPaint = -1, LastKit = -1;
-    float Lowering = 0, Collapse = 1;
+    float Lowering=0, Collapse=1, AirBlend=0, CrouchBlend=0, Landing=0, Stride=0;
+    bool WasAirborne=false;
+    FVector SupportPoint=FVector::ZeroVector;
     bool WasAlive = false;
 };
 

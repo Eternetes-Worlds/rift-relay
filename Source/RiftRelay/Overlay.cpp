@@ -218,7 +218,7 @@ void ARelayHUD::MenuPanel(ARelayPC* PC)
         DrawTexture(Logo,X*ScaleUI,Y*ScaleUI,480*ScaleUI,150*ScaleUI,0,.222f,1,.556f);
     else Label(TEXT("RIFT  /  RELAY"),X+26,Y+32,54,White);
     Box(X,Y+148,480,1,Fade(Ice,.45f));
-    Label(TEXT("V E R S U S    /    15"),X+16,Y+153,16,Ice);
+    Label(TEXT("V E R S U S    /    16"),X+16,Y+153,16,Ice);
     Label(PC->GetNetMode()==NM_Standalone ? TEXT("ЛОКАЛЬНЫЙ МАТЧ") : PC->HasAuthority()?TEXT("LAN    /    СЕРВЕР"):TEXT("LAN    /    ИГРОК"),X+463,Y+153,15,Pale,1);
     const bool Full=GetWorld()->GetGameViewport() && GetWorld()->GetGameViewport()->IsFullScreenViewport();
     const FString Captions[]={TEXT("Режим"),TEXT("Арена"),TEXT("Герой"),TEXT("Боты"),TEXT("Сложность"),Survival(PC->Rule)?TEXT("Побед до конца"):TEXT("Фраги до победы"),
@@ -347,13 +347,15 @@ void ARelayHUD::MenuPanel(ARelayPC* PC)
 void ARelayHUD::Scoreboard(ARelayState* S, ARunner* P)
 {
     auto Players = S->Roster();
-    const float X = WUI/2-332, Y = 110;
+    const bool Last=Survival(S->Rule);
+    const float X=WUI/2-332, Y=Last ? 149 : 110;
     int N = FMath::Min(Players.Num(),12);
     Box(X,Y,664,126+N*35,Fade(Night,.96f));
     Box(X,Y,664,4,Sun);
     Label(S->Phase == Results ? S->Banner : FString(RuleName(S->Rule)).ToUpper(),X+24,Y+18,26,Sun);
     Label(TEXT("ИГРОК"),X+24,Y+66,16,Muted);
-    Label(TEXT("ГЕРОЙ"),X+255,Y+66,16,Muted);
+    Label(TEXT("ГЕРОЙ"),X+190,Y+66,16,Muted);
+    if (Last) Label(TEXT("СТАТУС"),X+302,Y+66,16,Muted);
     Label(TEXT("ФРАГИ"),X+455,Y+66,16,Muted,1);
     Label(TEXT("СМЕРТИ"),X+549,Y+66,16,Muted,1);
     Label(TEXT("РАУНДЫ"),X+638,Y+66,16,Muted,1);
@@ -369,8 +371,16 @@ void ARelayHUD::Scoreboard(ARelayState* S, ARunner* P)
         float Top = Y+92+35*i;
         Box(X+15,Top,634,32,R == P ? Ink(0x3c5264) : Deep);
         Box(X+15,Top,4,32,Teams(S->Rule) ? Side(R->Side) : Sun);
-        Label(R->Alias + (R == P ? TEXT("   /   ВЫ") : R->HP <= 0 ? TEXT("   /   OUT") : TEXT("")),X+29,Top+5,18,White);
-        Label(Hero(R->Hero),X+255,Top+6,17,Muted);
+        const bool Out=R->HP<=0;
+        Label(R->Alias + (R==P ? TEXT("   /   ВЫ") : TEXT("")),X+29,Top+5,18,Out ? Muted : White);
+        Label(Hero(R->Hero),X+190,Top+6,17,Muted);
+        if (Last)
+        {
+            const auto StateColor=Out ? Side(1) : Mint;
+            Box(X+292,Top+5,94,22,Fade(StateColor,.13f));
+            Label(Out ? TEXT("ВЫБЫЛ") : TEXT("В ИГРЕ"),X+339,Top+6,16,StateColor,.5f);
+        }
+        else if (Out) Label(TEXT("ПОГИБ"),X+306,Top+6,16,Muted);
         Label(Number(R->Kills),X+455,Top+4,20,White,1);
         Label(Number(R->Falls),X+549,Top+4,20,White,1);
         Label(Number(R->Wins),X+638,Top+4,20,White,1);
@@ -487,12 +497,24 @@ void ARelayHUD::Overlay(ARelayState* S, ARunner* P)
     Label(Goal,X,81,18,White,.5f);
     if (Last) Label(FString::Printf(TEXT("РАУНД %d    /    В ИГРЕ %d"),S->Round,Alive),X,115,18,White,.5f);
     DrawFeed(S,P);
-    if (S->Phase == Results || PlayerOwner->IsInputKeyDown(EKeys::Tab)) { Scoreboard(S,P); return; }
-    if (S->Phase == Break || S->Phase == Ready || P->HP<=0)
+    if ((S->Phase==Results && P->DeathAge(Now)>1.55f) || PlayerOwner->IsInputKeyDown(EKeys::Tab)) { Scoreboard(S,P); return; }
+    if (P->HP<=0)
+    {
+        FString Line=S->Banner;
+        if (S->Phase==Live)
+        {
+            if (Last) Line=TEXT("ВЫ ВЫБЫЛИ    /    TAB    СОСТАВ РАУНДА");
+            else if (P->ReturnAt>Now) Line=FString::Printf(TEXT("ВОЗРОЖДЕНИЕ ЧЕРЕЗ  %.1f с"),P->ReturnAt-Now);
+            else Line=TEXT("ПРОБЕЛ   /   ЛКМ     ВОЗРОДИТЬСЯ");
+        }
+        Box(X-217,H-107,434,49,Fade(Night,.94f));
+        Label(Line,X,H-97,22,Sun,.5f);
+        return;
+    }
+    if (S->Phase==Break || S->Phase==Ready)
     {
         FString Line = S->Banner;
         if (S->Phase==Ready) Line = FString(TEXT("СТАРТ   /   "))+Number(Sec);
-        else if (S->Phase==Live) Line = Last ? TEXT("ДО СЛЕДУЮЩЕГО РАУНДА") : FString(TEXT("ВОЗВРАТ   /   "))+Number(FMath::CeilToInt(P->ReturnAt-Now));
         Box(X-236,Y-62,472,64,Fade(Night,.94f));
         Label(Line,X,Y-51,32,Sun,.5f);
     }
@@ -733,6 +755,134 @@ void ARelayHUD::DrawFeed(const ARelayState* S,const ARunner* P)
     }
 }
 
+#if !UE_BUILD_SHIPPING
+namespace
+{
+    // One observer, one live poseable character and the actual death camera.
+    void MotionPreview(ARelayPC* PC, ARelayState* S, ARunner* P)
+    {
+        static int Frame=0;
+        static double Next=2.8;
+        const double Now=S->Now();
+        if (Now<Next || FScreenshotRequest::IsScreenshotRequested()) return;
+        auto Capture=[](FString Name)
+        {
+            FScreenshotRequest::RequestScreenshot(FPaths::ProjectSavedDir()/Name+TEXT(".png"),true,false);
+        };
+        Next=Now+.24;
+        if (!Frame)
+        {
+            S->GetWorld()->GetAuthGameMode<ARelayMode>()->BeginMatch(TDM,5,50,5,0);
+            S->SetPhase(Live,300);
+            S->BackAt.Init(Now+60,Items(0).Num());
+            for (auto* Bot:S->Roster())
+            {
+                Bot->ThinkAt=Bot->MoveAt=1.e6f;
+                if (Bot->ID==1)
+                {
+                    Bot->SetActorLocation({-2180,0,94});
+                    Bot->SetActorRotation(FRotator(0,122,0));
+                    Bot->BotView=FRotator(0,122,0);
+                    Bot->GetController()->SetControlRotation(Bot->BotView);
+                }
+                Bot->Goal=Bot->GetActorLocation();
+            }
+            P->SetActorLocation({-2370,0,94});
+            PC->SetControlRotation(FRotator(-17,0,0));
+        }
+        else
+        {
+            auto* Bot=S->Roster()[1];
+            if (Frame<=30)
+            {
+                const int Index=(Frame-1)/6;
+                const int Tool=Slots[Index];
+                const FString Name=FString::Printf(TEXT("Pose%d"),Index+1);
+                switch ((Frame-1)%6)
+                {
+                    case 0:
+                        Bot->Hero=Index;
+                        Bot->Rounds[Tool]=Magazine[Tool].Size;
+                        Bot->Equip(Tool);
+                        Next=Now+.44;
+                        break;
+                    case 1: Capture(Name); break;
+                    case 2: Bot->Shoot(); Next=Now+(Tool==Blade?.12:.023); break;
+                    case 3: Capture(Name+TEXT("Fire")); Next=Now+.46; break;
+                    case 4:
+                        if (Tool==Blade) Bot->Shoot(true);
+                        else Bot->StartReload();
+                        Next=Now+(Tool==Blade?.21:.35*Magazine[Tool].Seconds);
+                        break;
+                    case 5: Capture(Name+TEXT("Action")); break;
+                }
+            }
+            else switch (Frame)
+            {
+                case 31: Bot->Equip(Eagle); Bot->Crouch(); break;
+                case 32: Capture(TEXT("Duck")); break;
+                case 33: Bot->UnCrouch(); break;
+                case 34: Bot->Jump(); Next=Now+.21; PC->SetControlRotation(FRotator(24,0,0)); break;
+                case 35: Capture(TEXT("Air")); Next=Now+1.; break;
+                case 36:
+                    PC->SetControlRotation(FRotator::ZeroRotator);
+                    P->Hit(350,Bot);
+                    Next=Now+.37;
+                    break;
+                case 37: Capture(TEXT("Dying")); Next=Now+.83; break;
+                case 38: Capture(TEXT("Down")); Next=Now+1.1; break;
+                case 39: Capture(TEXT("Return")); break;
+                case 40:
+                    PC->InputKey(FInputKeyEventArgs::CreateSimulated(EKeys::SpaceBar,IE_Pressed,1.f));
+                    PC->InputKey(FInputKeyEventArgs::CreateSimulated(EKeys::SpaceBar,IE_Released,0.f));
+                    break;
+                case 41:
+                    Bot->Hero=Bot->NextHero;
+                    S->Rule=LTS;
+                    P->ProtectedUntil=0;
+                    P->Hit(350,Bot);
+                    S->Roster()[3]->Hit(350,S->Roster()[2]);
+                    PC->InputKey(FInputKeyEventArgs::CreateSimulated(EKeys::Tab,IE_Pressed,1.f));
+                    break;
+                case 42: Capture(TEXT("LastTeams")); break;
+                case 43: S->Rule=LMS; break;
+                case 44: Capture(TEXT("LastSolo")); break;
+                case 45:
+                    PC->InputKey(FInputKeyEventArgs::CreateSimulated(EKeys::Tab,IE_Released,0.f));
+                    S->Rule=TDM;
+                    S->Respawn(P);
+                    P->SetActorLocation({-3030,0,94});
+                    PC->SetControlRotation(FRotator(-6,0,0));
+                    P->Rounds[Pulse]=Magazine[Pulse].Size;
+                    P->Equip(Pulse);
+                    PC->ThirdPerson=true;
+                    Next=Now+.5;
+                    break;
+                case 46:
+                    PC->InputKey(FInputKeyEventArgs::CreateSimulated(EKeys::W,IE_Pressed,1.f));
+                    Next=Now+.29;
+                    break;
+                case 47: Capture(TEXT("Run")); break;
+                case 48:
+                    PC->InputKey(FInputKeyEventArgs::CreateSimulated(EKeys::W,IE_Released,0.f));
+                    P->Equip(Eagle);
+                    Next=Now+.08;
+                    break;
+                case 49: Capture(TEXT("Swap")); break;
+                case 50:
+                    P->Rounds[Eagle]=4;
+                    P->StartReload();
+                    Next=Now+.4;
+                    break;
+                case 51: Capture(TEXT("Shoulder")); break;
+                default: FPlatformMisc::RequestExit(false);
+            }
+        }
+        ++Frame;
+    }
+}
+#endif
+
 void ARelayHUD::DrawHUD()
 {
     Super::DrawHUD();
@@ -775,6 +925,8 @@ void ARelayHUD::DrawHUD()
     else if (S->Phase == Lobby || !P) Label(TEXT("ОЖИДАНИЕ ХОСТА   /   G   ГЕРОЙ"),WUI*.5,HUI*.5,26,White,.5f);
     else Overlay(S,P);
 #if !UE_BUILD_SHIPPING
+    static const bool Motion=FParse::Param(FCommandLine::Get(),TEXT("RRMotionPreview"));
+    if (Motion && PC->GetNetMode()==NM_Standalone && P) { MotionPreview(PC,S,P); return; }
     // Aim at the same lineup before shooting, then compare the four rules from one camera.
     static const bool TeamsPreview=FParse::Param(FCommandLine::Get(),TEXT("RRTeamPreview"));
     if (TeamsPreview && PC->GetNetMode()==NM_Client && P && Teams(S->Rule) && S->Phase==Live)

@@ -264,7 +264,18 @@ void ARelayPC::PlayerTick(float Delta)
     if (Press(EKeys::G)) P->ChooseHero((P->NextHero+1)%HeroCount);
     if (Press(EKeys::LeftBracket)) Sens = FMath::Max(.2f,Sens-.1f);
     if (Press(EKeys::RightBracket)) Sens = FMath::Min(4.f,Sens+.1f);
+    const bool JumpDown=Press(EKeys::SpaceBar), ShootDown=Press(EKeys::LeftMouseButton);
+    if (P->HP<=0)
+    {
+        if ((JumpDown || ShootDown) && S->Phase==Live && !Survival(S->Rule) && P->ReturnAt>0 && S->Now()>=P->ReturnAt)
+            P->RequestReturn();
+        return;
+    }
     if (!P->Active()) return;
+    // Read both edges independently after rotation, including press + release in one frame.
+    if (JumpDown) P->Hop();
+    if (ShootDown) P->FireDown();
+    if (WasInputKeyJustReleased(EKeys::LeftMouseButton) && !IsInputKeyDown(EKeys::LeftMouseButton)) P->FireUp();
     if (IsInputKeyDown(EKeys::LeftControl) || IsInputKeyDown(EKeys::RightControl)) P->Crouch();
     else P->UnCrouch();
     // When the keys briefly overlap during a strafe, steer towards the newer
@@ -280,7 +291,8 @@ void ARelayPC::PlayerTick(float Delta)
 
 void ARelayPC::UpdateRotation(float DeltaTime)
 {
-    if (!Menu()) Super::UpdateRotation(DeltaTime);
+    const auto* P=Cast<ARunner>(GetPawn());
+    if (!Menu() && (!P || P->HP>0)) Super::UpdateRotation(DeltaTime);
 }
 
 double Relay::FStrafe::Advance(double Lateral, double Dt, bool Ground)
@@ -650,10 +662,18 @@ void ARunner::GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& OutLifetimeP
     DOREPLIFETIME_CONDITION(ARunner, JackpotHits, COND_OwnerOnly);
     DOREPLIFETIME_CONDITION(ARunner, DuelOpponent, COND_OwnerOnly);
     DOREPLIFETIME(ARunner, ReturnAt);
+    DOREPLIFETIME(ARunner, DiedAt);
+    DOREPLIFETIME(ARunner, FallDistance);
     DOREPLIFETIME(ARunner, ProtectedUntil);
     DOREPLIFETIME(ARunner, Anchor);
     DOREPLIFETIME(ARunner, AnchorUntil);
     DOREPLIFETIME(ARunner, Bot);
+}
+
+double ARunner::FloorDrop(float Age) const
+{
+    // Match the fall of the visible body without moving the disabled pawn.
+    return FMath::Min(FMath::Max(0.,FallDistance-90.-PoseOffset()),784.*Age*Age);
 }
 
 void ARunner::CalcCamera(float Dt, FMinimalViewInfo& Out)
@@ -669,6 +689,34 @@ void ARunner::CalcCamera(float Dt, FMinimalViewInfo& Out)
         Out.Location=Views[S->Arena];
         Out.Rotation=((S->Arena ? FVector(100,-810,75) : FVector(1200,-1830,1420))-Out.Location).Rotation();
         Out.FOV=82;
+    }
+    else if (HP<=0 && (!PC || !PC->Menu()) && DiedAt>=0)
+    {
+        SetPerspective(true);
+        const float Age=DeathAge(S->Now());
+        const double Fall=FMath::SmoothStep(0.,.78,double(Age));
+        const auto Facing=GetActorRotation();
+        const FVector Center=GetActorLocation()+Facing.RotateVector(FVector(-36*Fall,0,
+            11-55*Fall+PoseOffset()-FMath::Min(550.,FloorDrop(Age))));
+        const FVector Offset=Facing.RotateVector(FVector(-182-62*Fall,179,93+95*Fall));
+        // Prefer the shoulder view. In a corner try the opposite shoulder and then overhead.
+        FCollisionQueryParams Query(SCENE_QUERY_STAT(RelayDeathView),false,this);
+        double Best=-1.;
+        for (auto Direction : {Offset, FVector(-Offset.X,-Offset.Y,Offset.Z), FVector(0,0,290)})
+        {
+            FHitResult Contact;
+            const bool Blocked=GetWorld()->SweepSingleByObjectType(Contact,Center,Center+Direction,FQuat::Identity,
+                FCollisionObjectQueryParams(ECC_WorldStatic),FCollisionShape::MakeSphere(12),Query);
+            const double Space=Blocked ? Contact.Distance : Direction.Size();
+            if (Space>Best)
+            {
+                Out.Location=Blocked ? Contact.Location : Center+Direction;
+                Best=Space;
+            }
+            if (Best>210) break;
+        }
+        Out.Rotation=(Center-Out.Location).Rotation();
+        Out.FOV=78;
     }
     else if ((PC && PC->Menu()) || S->Phase == Results || HP <= 0)
     {
@@ -686,11 +734,12 @@ void ARunner::CalcCamera(float Dt, FMinimalViewInfo& Out)
         {
             FHitResult HitResult;
             const auto Begin = Out.Location;
-            const auto End = Begin + Out.Rotation.RotateVector(FVector(-290,55,47));
+            // Look over the firing shoulder so the backpack doesn't hide the weapon.
+            const auto End = Begin + Out.Rotation.RotateVector(FVector(-285,211,82));
             FCollisionQueryParams Params(SCENE_QUERY_STAT(RelayView),false,this);
             Out.Location = GetWorld()->SweepSingleByChannel(HitResult,Begin,End,FQuat::Identity,ECC_Camera,
                 FCollisionShape::MakeSphere(14),Params) ? HitResult.Location : End;
-            Out.Rotation = (Begin + Out.Rotation.Vector()*2100 - Out.Location).Rotation();
+            Out.Rotation = (Begin + Out.Rotation.Vector()*1250 - Out.Location).Rotation();
 #if !UE_BUILD_SHIPPING
             // The final pickup review frame puts the carried and floating models side by side.
             static const bool Review=FParse::Param(FCommandLine::Get(),TEXT("RRPickupPreview"));
@@ -722,12 +771,8 @@ void ARunner::SetupPlayerInputComponent(UInputComponent* Input)
     Super::SetupPlayerInputComponent(Input);
     Input->BindAxis("Turn", this, &ARunner::Turn);
     Input->BindAxis("Look", this, &ARunner::Look);
-    Input->BindKey(EKeys::SpaceBar, IE_Pressed, this, &ARunner::Hop);
-    Input->BindKey(EKeys::SpaceBar, IE_Released, this, &ARunner::Release);
     Input->BindKey(EKeys::RightMouseButton, IE_Pressed, this, &ARunner::HeavyDown);
     Input->BindKey(EKeys::RightMouseButton, IE_Released, this, &ARunner::HeavyUp);
-    Input->BindKey(EKeys::LeftMouseButton, IE_Pressed, this, &ARunner::FireDown);
-    Input->BindKey(EKeys::LeftMouseButton, IE_Released, this, &ARunner::FireUp);
     Input->BindKey(EKeys::One, IE_Pressed, this, &ARunner::First);
     Input->BindKey(EKeys::Two, IE_Pressed, this, &ARunner::Second);
     Input->BindKey(EKeys::Three, IE_Pressed, this, &ARunner::Third);
@@ -759,7 +804,7 @@ void ARunner::Hop()
     if (Hopping) JumpBufferedUntil=GetWorld()->GetTimeSeconds()+.12f;
 }
 void ARunner::Release() { Hopping = false; StopJumping(); }
-void ARunner::FireDown() { if (Active()) Trigger(true,false); }
+void ARunner::FireDown() { if (Active()) Trigger(true,false,false,!bIsCrouched && JumpBufferedUntil>=GetWorld()->GetTimeSeconds()); }
 void ARunner::FireUp() { Trigger(false,false); }
 void ARunner::HeavyDown() { if (Active() && Kit==Blade) Trigger(true,false,true); }
 void ARunner::HeavyUp() { Trigger(false,false,true); }
@@ -795,7 +840,7 @@ void ARunner::StartReload()
 {
     if (!HasAuthority() || HP<=0 || ReloadEnd>0 || Kit==Blade || !Owns(Kit) ||
         Rounds[Kit]>=Magazine[Kit].Size) return;
-    QueuedOrbUntil=-1;
+    CancelShot();
     ReloadEnd=GetWorld()->GetGameState<ARelayState>()->Now()+Magazine[Kit].Seconds;
     ForceNetUpdate();
 }
@@ -811,7 +856,7 @@ void ARunner::Equip(int Choice)
 {
     Kit=Choice;
     ReloadEnd=0;
-    QueuedOrbUntil=-1;
+    CancelShot();
     HeavyHeld=false;
     if (Choice!=Blade && Rounds[Choice]==0) StartReload();
 }
@@ -842,27 +887,31 @@ void ARunner::ResetControls_Implementation()
 }
 void ARunner::Skill() { if (Active()) Ability(false); }
 void ARunner::Ultimate() { if (Active()) Ability(true); }
-void ARunner::Trigger_Implementation(bool Down, bool Cancel, bool Heavy)
+void ARunner::Trigger_Implementation(bool Down, bool Cancel, bool Heavy, bool WithJump)
 {
     if (Cancel)
     {
         HeavyHeld=Firing=false;
-        QueuedOrbUntil=-1;
+        CancelShot();
         return;
     }
     if (Heavy) HeavyHeld=Down && Kit==Blade && Active();
     else Firing=Down && Active();
     if (!Down || (Heavy ? !HeavyHeld : !Firing)) return;
     const float Clock=GetWorld()->GetGameState<ARelayState>()->Now();
-    if (Kit==Orb)
+    // Buffer a single tap across the tail of recovery. Releasing stops automatic fire
+    // but does not erase the tap. Equipping, death, menu and focus loss cancel it.
+    const float ReadyAt=FMath::Max(FireAt,ReloadEnd);
+    if (Kit==Eagle) Firing=false;
+    if (ReadyAt>Clock+.15f) return;
+    if (Kit==Orb || ReadyAt>Clock || ReloadEnd>0)
     {
-        // Consume on the pawn tick after this frame's look input. A short tap
-        // just before cooldown ends survives release, but never a menu flush.
-        if (FireAt<=Clock+.15f) QueuedOrbUntil=FMath::Max(Clock,FireAt)+.10f;
+        QueuedUntil=FMath::Max(Clock,ReadyAt)+.15f;
+        QueuedHeavy=Heavy;
+        WaitForLiftUntil=Kit==Orb && WithJump && GetVelocity().Z<=0 ? Clock+.12f : -1;
         return;
     }
-    if (Clock>=FireAt) Shoot(HeavyHeld);
-    if (Kit==Eagle) Firing=false;
+    Shoot(Heavy);
 }
 
 void ARunner::Select_Implementation(int32 Choice)
@@ -1125,7 +1174,11 @@ void ARunner::Tick(float Dt)
     if (Bot && S->bTest) return;
     if (Bot) Think(Dt);
     if (!Replica) Pickup();
-    const bool Tap=Kit==Orb && QueuedOrbUntil>=S->Now();
-    if (!ReloadEnd && (Tap || (HeavyHeld && Kit==Blade) || (Firing && (Bot || Kit!=Eagle))) && S->Now() >= FireAt) Shoot(HeavyHeld);
+    const float Clock=S->Now();
+    const bool Tap=QueuedUntil>=Clock;
+    const bool Waiting=Tap && Clock<WaitForLiftUntil && GetVelocity().Z<=0;
+    const bool Held=(HeavyHeld && Kit==Blade) || (Firing && (Bot || Kit!=Eagle));
+    if (!Waiting && !ReloadEnd && (Tap || Held) && Clock>=FireAt)
+        Shoot(Tap ? QueuedHeavy : HeavyHeld);
     if (GetActorLocation().Z < -400) { HP = 0; S->Frag(this,this,{FallKill,false}); }
 }
