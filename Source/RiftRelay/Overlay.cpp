@@ -289,7 +289,7 @@ void ARelayHUD::MenuPanel(ARelayPC* PC)
     else Label(TEXT("F1 Меню    H Камера    G Герой    R Перезарядка    Ctrl Присед"),X+240,Y+702,16,Pale,.5f);
 
     const TCHAR* Routes[]={TEXT("Сердце и щит     +100    /    60 с"),TEXT("Виадуки над нижними проходами"),
-        TEXT("Колоннады и высокие балконы"),TEXT("Узкие мосты над пропастью"),TEXT("Два форта и обходные пандусы"),
+        TEXT("Колоннады и высокие балконы"),TEXT("Лаборатория  •  3 этажа  •  Магма"),TEXT("Два форта и обходные пандусы"),
         TEXT("Два этажа  •  8 на 8  •  TDM и LTS")};
     static_assert(UE_ARRAY_COUNT(Routes)==ArenaCount);
     const TCHAR* Skill[]={TEXT("Рывок по направлению движения"),TEXT("Метка и возврат в течение 5 с"),TEXT("Шаг вбок или обмен с двойником"),
@@ -949,7 +949,7 @@ void ARelayHUD::DrawHUD()
         {
             ++S->Arena;
             S->Rebuild();
-            CaptureAt = Time + (S->Arena==LostFort ? 4.5f : 1.4f);
+            CaptureAt = Time + (S->Arena==LostFort || S->Arena==Caldera ? 4.5f : 1.4f);
             Pending = false;
         }
         else FPlatformMisc::RequestExit(false);
@@ -966,6 +966,48 @@ void ARelayHUD::DrawHUD()
     else if (S->Phase == Lobby || !P) Label(TEXT("ОЖИДАНИЕ ХОСТА   /   G   ГЕРОЙ"),WUI*.5,HUI*.5,26,White,.5f);
     else Overlay(S,P);
 #if !UE_BUILD_SHIPPING
+    static const bool RiftPreview=FParse::Param(FCommandLine::Get(),TEXT("RRRiftPreview"));
+    if (RiftPreview && PC->GetNetMode()==NM_Standalone && P && S->Arena==Caldera && S->Phase==Live)
+    {
+        struct FStop { FVector Point; FRotator Facing; const TCHAR* File; };
+        static const FStop Views[]={
+            {{-2340,-1160,96},{-12,31,0},TEXT("RiftLake")},
+            {{-2700,0,96},{9,0,0},TEXT("RiftBridge")},
+            {{-362,-2470,96},{3,-67,0},TEXT("RiftHeart")},
+            {{-1240,3350,696},{4,17,0},TEXT("RiftLab")},
+            {{-4320,-855,696},{0,-92,0},TEXT("RiftLock")},
+            {{-200,3180,1296},{5,72,0},TEXT("RiftShield")},
+            {{-4500,2530,1296},{5,-24,0},TEXT("RiftDrill")},
+            {{-4940,-1270,1296},{6,103,0},TEXT("RiftControl")},
+            {{0,2670,696},{4,-90,0},TEXT("RiftCore")},
+            {{-2450,-1450,96},{12,195,0},TEXT("RiftSteps")},
+            {{-4230,-2540,1296},{-9,38,0},TEXT("RiftView")},
+            {{-1750,0,96},{33,-26,0},TEXT("CraterSky")},
+            {{-4780,-1020,696},{7,135,0},TEXT("CraterArm")},
+            {{-4870,2320,1296},{6,104,0},TEXT("CraterLanding")},
+            {{-1750,0,96},{33,-26,0},TEXT("CraterSkyLater")}
+        };
+        static int Frame=0;
+        static double At=0;
+        if (FScreenshotRequest::IsScreenshotRequested()) return;
+        const double Now=GetWorld()->GetTimeSeconds();
+        if (Frame>=UE_ARRAY_COUNT(Views)) { FPlatformMisc::RequestExit(false); return; }
+        const auto& View=Views[Frame];
+        if (!At)
+        {
+            P->ProtectedUntil=S->Now()+15;
+            P->SetActorLocation(View.Point);
+            PC->SetControlRotation(View.Facing);
+            At=Now+(Frame==0 ? 5. : .86);
+        }
+        else if (Now>=At)
+        {
+            FScreenshotRequest::RequestScreenshot(FPaths::ProjectSavedDir()/(FString(View.File)+TEXT(".png")),true,false);
+            ++Frame;
+            At=0;
+        }
+        return;
+    }
     static const bool FortPreview=FParse::Param(FCommandLine::Get(),TEXT("RRFortPreview"));
     if (FortPreview && PC->GetNetMode()==NM_Standalone && P && S->Arena==LostFort && S->Phase==Live)
     {

@@ -33,7 +33,7 @@ namespace Relay
 {
     enum Rule { DM, TDM, LMS, LTS };
     enum Phase { Lobby, Ready, Live, Break, Results };
-    constexpr int LostFort=5, ArenaCount=LostFort+1;
+    constexpr int Caldera=3, LostFort=5, ArenaCount=LostFort+1;
     constexpr int FortPlayers=16;
     // A seat is reused when somebody leaves. Combat IDs remain unique within a match.
     struct FSeat
@@ -138,11 +138,15 @@ namespace Relay
     const TArray<FVector>& Starts(int Arena=0);
     const TArray<FVector>& FortStarts();
     const TArray<Spot>& FortItems();
-    struct FFortStair { FVector Bottom, Top; };
-    const TArray<FFortStair>& FortStairs();
+    struct FRelayStair { FVector Bottom, Top; };
+    const TArray<FRelayStair>& FortStairs();
+    const TArray<FRelayStair>& RiftStairs();
+    const TArray<FVector>& RiftStarts();
+    const TArray<Spot>& RiftItems();
+    bool RiftGround(FVector P);
     inline const TCHAR* ArenaName(int Index)
     {
-        const TCHAR* Names[] = { TEXT("Храм Сета"), TEXT("Акведук"), TEXT("Палата приливов"), TEXT("Разлом"), TEXT("Бастион"), TEXT("Затерянный Форт") };
+        const TCHAR* Names[] = { TEXT("Храм Сета"), TEXT("Акведук"), TEXT("Палата приливов"), TEXT("Кратер"), TEXT("Бастион"), TEXT("Затерянный Форт") };
         static_assert(UE_ARRAY_COUNT(Names)==ArenaCount);
         return Names[FMath::Clamp(Index,0,ArenaCount-1)];
     }

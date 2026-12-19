@@ -22,10 +22,10 @@ const TArray<FVector>& Relay::FortStarts()
     return P;
 }
 
-const TArray<FFortStair>& Relay::FortStairs()
+const TArray<FRelayStair>& Relay::FortStairs()
 {
-    static const TArray<FFortStair> Ramps=[] {
-        TArray<FFortStair> Result;
+    static const TArray<FRelayStair> Ramps=[] {
+        TArray<FRelayStair> Result;
         for (int S : {-1,1})
             for (int V : {-1,1})
             {

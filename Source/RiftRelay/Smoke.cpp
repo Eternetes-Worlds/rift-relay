@@ -641,9 +641,84 @@ void ARelayState::TestTick()
             }
             GM->BeginMatch(DM,3,15,1,0,NextMap==LostFort ? 0 : NextMap);
             Expect(Built==(NextMap==LostFort ? 0 : NextMap) && IsValid(Geometry),TEXT("arena rebuild"));
-            Expect(Items(Arena).ContainsByPredicate([](const Spot& P){return IsSuper(P.Kind);})==(Arena==0)
+            Expect(Items(Arena).ContainsByPredicate([](const Spot& P){return IsSuper(P.Kind);})==(Arena==0 || Arena==Caldera)
                 && BackAt.Num()==Items(Arena).Num() && (GetNetMode()==NM_DedicatedServer || Tokens.Num()==Items(Arena).Num()),
-                TEXT("Temple bonus layout follows arena changes"));
+                TEXT("bonus layout follows arena changes"));
+            if (Arena==Caldera)
+            {
+                TSet<int> Seen;
+                TArray<int> Pending={0};
+                while (!Pending.IsEmpty())
+                {
+                    const int At=Pending.Pop(EAllowShrinking::No);
+                    if (Seen.Contains(At)) continue;
+                    Seen.Add(At);
+                    Pending.Append(Links[At]);
+                }
+                const FCollisionObjectQueryParams Walls(ECC_WorldStatic);
+                const auto Body=FCollisionShape::MakeCapsule(40,88);
+                bool Clear=true;
+                int Hearts=0, Shields=0;
+                for (int I=0;I<Waypoints.Num();++I)
+                {
+                    const FVector Pt=Waypoints[I];
+                    const bool Open=!GetWorld()->OverlapAnyTestByObjectType(Pt+FVector(0,0,96),FQuat::Identity,Walls,Body);
+                    if (!Seen.Contains(I) || !Open)
+                        UE_LOG(LogTemp,Warning,TEXT("RR RIFT node %d %s open=%d"),I,*Pt.ToString(),int(Open));
+                    Clear&=Open;
+                    if (Items(Arena).IsValidIndex(I))
+                    {
+                        const auto& Drop=Items(Arena)[I];
+                        Hearts+=Drop.Kind==Heart && Drop.Delay==SuperDelay && Pt.Z==0;
+                        Shields+=Drop.Kind==Aegis && Drop.Delay==SuperDelay && Pt.Z==1200;
+                    }
+                }
+                UE_LOG(LogTemp,Display,TEXT("RR RIFT routes=%d/%d items=%d"),Seen.Num(),Waypoints.Num(),Items(Arena).Num());
+                Expect(Hearts==1 && Shields==1 && Clear && Seen.Num()==Waypoints.Num(),TEXT("Rift tiers and relics connected"));
+                for (const auto& Run : RiftStairs())
+                {
+                    const FVector Offset(0,0,119);
+                    Expect(!GetWorld()->SweepTestByObjectType(Run.Bottom+Offset,Run.Top+Offset,
+                        FQuat::Identity,Walls,Body),TEXT("Rift stair headroom"));
+                }
+                for (auto P : Starts(Arena))
+                {
+                    const bool Safe=!GetWorld()->SweepTestByObjectType(P,P-P.GetSafeNormal2D()*950.,FQuat::Identity,Walls,Body) &&
+                        GetWorld()->LineTraceTestByObjectType(P,P-FVector(0,0,120),Walls);
+                    if (!Safe) UE_LOG(LogTemp,Warning,TEXT("RR RIFT blocked start %s"),*P.ToString());
+                    Expect(Safe,TEXT("Rift safe spawn and exit"));
+                }
+                auto Blocked=[&](FVector P,FVector Direction)
+                {
+                    return GetWorld()->LineTraceTestByObjectType(P-Direction,P+Direction,Walls);
+                };
+                for (int I : {-1,1})
+                {
+                    // Crouching behind a baffle protects the player. A standing
+                    // shot through the same spot clears its top.
+                    auto CheckCover=[&](FVector P,FVector Direction)
+                    {
+                        Expect(Blocked(P+FVector(0,0,94),Direction) &&
+                            !Blocked(P+FVector(0,0,155),Direction),TEXT("Crater partial cover"));
+                    };
+                    CheckCover({1190.*I,231.*I,0},{145,0,0});
+                    for (int V : {-1,1})
+                    {
+                        CheckCover({3210.*I,1825.*V,0},{145,0,0});
+                        CheckCover({2080.*I,3600.*V,0},{145,0,0});
+                        CheckCover({4870.*I,1810.*V,0},{0,145,0});
+                        for (double H : {600.,1200.})
+                            Expect(Blocked({I*940.,V*2160.,H+150},{0,155,0}) &&
+                                !Blocked({0,V*2160.,H+150},{0,155,0}),TEXT("Crater observation window"));
+                    }
+                }
+                for (int I : {-1,1})
+                {
+                    const FVector Gap(0,I*1370.,0);
+                    Expect(!GetWorld()->LineTraceTestByObjectType(Gap+FVector(0,0,90),Gap-FVector(0,0,510),Walls) &&
+                        !ClearRoute({-2400,Gap.Y,0},{2400,Gap.Y,0}),TEXT("Rift open lava trench"));
+                }
+            }
             for (auto& Point : Items(Arena))
             {
                 FHitResult Floor;

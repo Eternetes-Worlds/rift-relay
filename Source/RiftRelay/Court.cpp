@@ -14,6 +14,7 @@ using namespace Relay;
 
 const TArray<FVector>& Relay::Starts(int Arena)
 {
+    if (Arena==Caldera) return RiftStarts();
     if (Arena==LostFort) return FortStarts();
     static const TArray<FVector> P = {
         {-2840,0,96}, {2840,0,96}, {-2020,1950,96}, {2020,-1950,96},
@@ -25,6 +26,7 @@ const TArray<FVector>& Relay::Starts(int Arena)
 
 const TArray<Spot>& Relay::Items(int Arena)
 {
+    if (Arena==Caldera) return RiftItems();
     if (Arena==LostFort) return FortItems();
     static const TArray<Spot> Spots = {
         {{0,-690,0},Nova,11}, {{0,-1900,320},Shield,17}, {{0,1900,320},Shield,17},
@@ -170,7 +172,7 @@ static void BuildOriginalCourt(FRelayCourt& Court,int Map)
         }
     };
 
-    // The pickup lanes and outer galleries are shared across the five arenas.
+    // The pickup lanes and outer galleries are shared across the original outdoor arenas.
     const uint32 Floors[]={0xc79973,0x927969,0xb7afaf,0x3e4659,0x997362};
     const uint32 Walls[]={0xc8855a,0x805a4a,0x426078,0x30374f,0x623f45};
     const uint32 Tops[]={0xffe6bc,0xf2cda5,0xf3eddf,0x8cbace,0xd7b690};
@@ -198,28 +200,6 @@ static void BuildOriginalCourt(FRelayCourt& Court,int Map)
                 Palm({s*2160.,v*3620.,180.},1030.+v*s*80.,s*123.);
                 Palm({s*3830.,v*4120.,260.},1330.+v*s*70.,v*82.);
             }
-    }
-    else if (Map==3)
-    {
-        // Four deep wells around the central crossing. Bright lips mark falls.
-        for (int s : {-1,1})
-        {
-            Court.Add({s*2360.,0,-80},{1880,5200,160},Floors[Map],true);
-            Court.Add({0,s*2000.,-80},{2840,1200,160},Floors[Map],true);
-            for (int t : {-1,1})
-            {
-                Court.Add({s*840.,t*820.,-510},{1160,1160,18},0xfb395e,false,Zero,0,true);
-                for (int v : {-1,1})
-                {
-                    Court.Add({s*840.+v*588,t*820.,1},{16,1160,3},Hot,false,Zero,0,true);
-                    Court.Add({s*840.,t*820.+v*588,1},{1160,16,3},Hot,false,Zero,0,true);
-                }
-                Deck(s*835.,t*830.,145,390,390,Hot);
-                Pillar(s*2010.,t*770.,430,300,Hot);
-            }
-        }
-        Deck(0,0,0,520,2800,Gold);
-        for (int s : {-1,1}) Deck(s*840.,0,0,1160,480,Gold);
     }
     else
     {
@@ -416,7 +396,8 @@ void Relay::BuildCourt(UWorld* World)
     Actor->SetRootComponent(Base);
     Base->RegisterComponent();
     FRelayCourt Court{ Actor, Map==0, {} };
-    if (Map==LostFort) Court.BuildFort();
+    if (Map==Caldera) Court.BuildRift();
+    else if (Map==LostFort) Court.BuildFort();
     else BuildOriginalCourt(Court,Map);
     const auto Zero=FRotator::ZeroRotator;
     constexpr uint32 Dark=0x15233e, Teal=0x15828d;
