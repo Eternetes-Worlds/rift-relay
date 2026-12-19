@@ -545,6 +545,32 @@ void ARelayState::TestTick()
                     Expect(GetWorld()->LineTraceTestByObjectType(RelicCenter,RelicCenter+FVector(0,0,480),
                         FCollisionObjectQueryParams(ECC_WorldStatic)),TEXT("Fort relic chamber has ceiling"));
                 }
+                for (int S : {-1,1})
+                {
+                    const double Z=S<0 ? 600. : 0.;
+                    const FCollisionObjectQueryParams Walls(ECC_WorldStatic);
+                    const auto Body=FCollisionShape::MakeCapsule(42,92);
+                    for (double X : {-164.,0.,164.})
+                    {
+                        const FVector Start(X,S*4540.,Z+94), End(X,S*6460.,Z+94);
+                        Expect(!GetWorld()->SweepTestByObjectType(Start,End,FQuat::Identity,Walls,Body),
+                            TEXT("Fort walk from gallery into grove or crypt"));
+                        for (double Y : {5590.,5620.,5890.,6340.,6550.})
+                        {
+                            const FVector Floor(X,S*Y,Z);
+                            Expect(GetWorld()->LineTraceTestByObjectType(Floor+FVector(0,0,9),Floor-FVector(0,0,9),Walls),
+                                TEXT("Fort continuous threshold and annex floor"));
+                        }
+                    }
+                    const FVector Mid(0,S*6370.,Z+104);
+                    Expect(GetWorld()->LineTraceTestByObjectType(Mid,Mid+FVector(0,0,510),Walls)==(S>0),
+                        TEXT("Fort roof over crypt only"));
+                    for (FVector Path : {FVector(1000,0,0),FVector(-1000,0,0),FVector(0,S*1270.,0)})
+                        Expect(GetWorld()->LineTraceTestByObjectType(Mid,Mid+Path,Walls),TEXT("Fort sealed annex perimeter"));
+                    const FVector Back(0,S*5110.,694.-Z);
+                    Expect(GetWorld()->LineTraceTestByObjectType(Back,Back+FVector(0,S*810.,0),Walls),
+                        TEXT("Fort relic storey remains sealed"));
+                }
                 Expect(FortStairs().Num()==8 && Seen.Num()==Waypoints.Num(),TEXT("Fort connected navigation graph"));
                 Expect(BotCount(LostFort,99,0)==16 && BotCount(LostFort,16,1)==15 &&
                     BotCount(LostFort,16,2)==14 && BotCount(LostFort,16,16)==0 &&

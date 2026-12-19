@@ -53,6 +53,13 @@ void ARelayState::BuildRoutes()
             Waypoints.Add({0,S*3390.,Level});
             for (int Side : {-1,1})
                 Waypoints.Add({Side*1340.,S*4540.,Level});
+            // The new exits sit above the heart and below the shield.
+            const double Annex=S<0 ? 600. : 0.;
+            Waypoints.Add({0,S*4960.,Annex});
+            Waypoints.Add({0,S*5770.,Annex});
+            Waypoints.Add({0,S*6340.,Annex});
+            for (int I : {-1,1})
+                Waypoints.Add({I*337.,S*6510.,Annex});
             Waypoints.Add({0,S*3960.,600});
             Waypoints.Add({0,S*1480.,0});
             for (int V : {-1,1})

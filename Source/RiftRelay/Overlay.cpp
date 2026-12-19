@@ -971,6 +971,13 @@ void ARelayHUD::DrawHUD()
     {
         struct FStop { FVector Point; FRotator Facing; const TCHAR* File; };
         static const FStop Views[]={
+            {{-110,-4470,694},{5,-85,0},TEXT("FortWildGate")},
+            {{88,-5940,694},{7,-97,0},TEXT("FortGrove")},
+            {{-302,-6590,694},{7,-52,0},TEXT("FortGroveSide")},
+            {{-433,4360,94},{3,71,0},TEXT("FortCryptGate")},
+            {{0,5910,94},{5,90,0},TEXT("FortCrypt")},
+            {{-296,6425,94},{4,62,0},TEXT("FortTomb")},
+            {{1680,-3800,694},{25,-37,0},TEXT("FortVesper")},
             {{-2200,-4470,694},{5,33,0},TEXT("FortGallery")},
             {{-3040,-422,94},{8,14,0},TEXT("FortCourt")},
             {{-2710,1840,94},{13,180,0},TEXT("FortStair")},
@@ -984,6 +991,7 @@ void ARelayHUD::DrawHUD()
             {{2300,-3850,694},{14,-90,0},TEXT("FortForest")},
             {{-215,3530,694},{9,-90,0},TEXT("FortSouth")},
             {{465,-4100,694},{9,91,0},TEXT("FortNorth")},
+            {{1680,-3800,694},{25,-37,0},TEXT("FortVesperLater")},
             {{0,95,694},{12,8,0},TEXT("FortRose")}
         };
         static int Frame=0;

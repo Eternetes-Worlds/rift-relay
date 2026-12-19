@@ -5,7 +5,7 @@ from pathlib import Path
 
 OUT = Path(__file__).resolve().parents[1] / 'Saved' / 'Fort'
 OUT.mkdir(exist_ok=True, parents=True)
-N = 1536
+N = 1024
 rng = np.random.default_rng(6259)
 Y, X = np.indices((N, N), dtype='f')/N
 
@@ -110,3 +110,86 @@ def bake_court():
 def bake_all():
     bake(False)
     bake(True)
+    bake_court()
+    bake_wilds()
+    bake_undercroft()
+
+
+def relief(name, colour, height, strength):
+    slopes = [(np.roll(height,1,k)-np.roll(height,-1,k))*strength for k in (1,0)]
+    n = np.stack([*slopes, np.ones_like(height)],axis=-1)
+    save('T_'+name+'_N', .5+.5*n/np.linalg.norm(n,axis=-1,keepdims=True), True)
+    save('T_'+name, colour, False)
+
+
+def bake_wilds():
+    # Damp earth under rolling cushions of moss, broken up by fallen needles.
+    global rng
+    rng = np.random.default_rng(1284)
+    grit = noise(512)*.45 + rng.standard_normal(X.shape).astype('f')*.39
+    hummocks = noise(6)*.68+noise(17)*.43+noise(42)*.26+noise(105)*.22
+    fibre = noise(231)*.56+grit
+    moss = np.clip(.84+.68*hummocks+.24*fibre,0,1)
+    colour = np.array([.258,.172,.105])+moss[:,:,None]*[.062,.236,.065]
+    colour += (.059*hummocks+.058*fibre+.028*noise(95))[:,:,None]
+    colour += noise(13)[:,:,None]*[.035,.014,-.017]
+    height = 1.24*hummocks+.45*fibre+.15*grit
+    for i in range(1650):
+        x,y = rng.integers(0,N,2)
+        t = rng.uniform(0,2*np.pi)
+        u = np.arange(0,rng.uniform(6,23),.65)
+        ix,iy = (x+u*np.cos(t)).astype(int)%N,(y+u*np.sin(t)+.008*u*u).astype(int)%N
+        colour[iy,ix] = np.array([.58,.377,.155])*rng.uniform(.52,1.22)
+        height[iy,ix] += .35
+    relief('Moss',colour,height,.36)
+    # Split longitudinal fibres. Warp periodically before carving the seams.
+    u = X+.008*noise(5)+.003*noise(23)+.0016*noise(52)
+    ridge = np.zeros_like(X)
+    for i,j,amplitude in [(19,4,.65),(46,12,.54),(120,16,.21),(231,49,.16)]:
+        field = rng.standard_normal((j,i)).astype('f')
+        x,y = (u%1)*i,Y*j
+        a,b = x.astype(int)%i,y.astype(int)%j
+        v,w = x%1,y%1
+        w = w*w*(3-2*w)
+        f = (1-v)*((1-w)*field[b,a]+w*field[(b+1)%j,a])
+        ridge += amplitude*(f+v*((1-w)*field[b,(a+1)%i]+w*field[(b+1)%j,(a+1)%i]))
+    clefts = np.clip(-1.6*ridge-.38,0,1)
+    bark = np.array([.333,.231,.156])+(.071*ridge-.091*clefts+.043*grit)[:,:,None]
+    bark += np.maximum(0,noise(15)+grit*.35-.55)[:,:,None]*[.041,.095,.044]
+    relief('Bark',bark,ridge*1.52-1.6*clefts+.29*grit,.47)
+
+
+def bake_undercroft():
+    # Rusty sandstone in pale lime mortar, with narrower levelling courses.
+    global rng
+    rng = np.random.default_rng(392)
+    grit = noise(320)*.47+noise(121)*.46+noise(43)*.38+noise(499)*.22
+    seam = noise(6)+noise(19)*.47+.3*grit
+    edges = np.cumsum([0,5,8,7,3,6,9,6,4,8,8,7,4,9,6,5,5])/100
+    v = (Y+.0025*noise(12)+.0017*grit)%1
+    row = np.searchsorted(edges,v,side='right')-1
+    u = (X+.003*noise(32)+.002*grit+rng.random(16)[row])%1
+    widths = rng.uniform(.44,1.47,(16,8))
+    cuts = np.cumsum(np.column_stack((np.zeros(16),widths)),axis=1)/widths.sum(axis=1)[:,None]
+    col = sum(u>=cuts[row,i] for i in range(1,8))
+    dx = np.minimum(u-cuts[row,col],cuts[row,col+1]-u)
+    dy = np.minimum(v-edges[row],edges[row+1]-v)
+    d = (np.maximum(dx,0)**.46*np.maximum(dy,0)**.54)*.21+np.minimum(dx,dy)*.79
+    rim = np.clip((d*N-3.1+grit*2.35)/6,0,1)
+    face = 1-(1-rim)**2
+    tint = rng.uniform(-1,1,(16,8))[row,col]
+    stone = np.array([.37,.32,.281])+tint[:,:,None]*[.139,.074,.035]
+    colour = stone*face[:,:,None]+(1-face[:,:,None])*[.5,.465,.396]
+    colour += (.085*grit+.035*seam-.137*rim*(1-rim))[:,:,None]
+    relief('Mortar',colour,(2.75+tint*.4)*face+.62*grit+.23*seam,.55)
+    # Bevelled octagonal slate with worn copper corner keys.
+    x,y = [np.abs(((p*6+.005*grit)%1)-.5) for p in (X,Y)]
+    octagon = np.minimum(.5-np.maximum(x,y),(.79-x-y)*.707)
+    d = np.maximum(octagon,-octagon-.007)
+    face = np.clip((d-.004)*33,0,1)
+    patina = np.clip(.32+seam*.51,0,1)
+    key = np.array([.64,.41,.177])+patina[:,:,None]*[-.43,-.056,.13]
+    tile = np.array([.262,.302,.35])+(.027*noise(14)+.022*seam)[:,:,None]
+    colour = np.where((octagon<0)[:,:,None],key,tile)*(.42+.58*face)[:,:,None]
+    colour += (.041*grit+.078*np.exp(-abs(seam)*36))[:,:,None]
+    relief('Vesper',colour,1.65*face+.22*grit+.19*seam,.6)
