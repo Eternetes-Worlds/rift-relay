@@ -15,25 +15,17 @@ scene = bpy.context.scene
 scene.unit_settings.system='METRIC'
 scene.unit_settings.scale_length=.01
 import FortStone
-if not (OUT/'T_Rubble.png').exists():
+surfaces={0:'Rubble',1:'Flagstone',7:'Court',8:'Bark',9:'Moss',10:'Mortar',11:'Vesper'}
+maps=['T_'+v+suffix for v in surfaces.values() for suffix in ('','_N')]
+if not all((OUT/(name+'.png')).exists() for name in maps):
     FortStone.bake_all()
 else:
-    for label in ('T_Rubble','T_Flagstone'):
-        for suffix in ('','_N'):
-            tex=bpy.data.images.load(str(OUT/(label+suffix+'.png')))
-            tex.name=label+suffix
-            if suffix:
-                tex.colorspace_settings.name='Non-Color'
-            tex.pack()
-
-if not (OUT/'T_Court.png').exists():
-    FortStone.bake_court()
-else:
-    for label in ('T_Court','T_Court_N'):
-        tex=bpy.data.images.load(str(OUT/(label+'.png')))
-        tex.name=label
-        if label.endswith('_N'):
+    for name in maps:
+        tex=bpy.data.images.load(str(OUT/(name+'.png')))
+        tex.name=name
+        if name.endswith('_N'):
             tex.colorspace_settings.name='Non-Color'
+        assert tuple(tex.size)==(1024,1024),name
         tex.pack()
 
 # Finish 0 is masonry, 1 paving, 2 hewn stone, 3 iron, 4 glass, 5 cloth, 6 slate.
@@ -41,7 +33,8 @@ def paint(name, value, finish=2):
     m=bpy.data.materials.new(name)
     m.diffuse_color=(*value,1)
     m['finish']=finish
-    m.use_nodes=True
+    if not m.use_nodes:
+        m.use_nodes=True
     tree=m.node_tree
     bs=tree.nodes.get('Principled BSDF')
     bs.inputs['Base Color'].default_value=m.diffuse_color
@@ -51,8 +44,8 @@ def paint(name, value, finish=2):
     if finish==4:
         bs.inputs['Emission Color'].default_value=m.diffuse_color
         bs.inputs['Emission Strength'].default_value=2.
-    if finish in (0,1,7):
-        image={0:'T_Rubble',1:'T_Flagstone',7:'T_Court'}[finish]
+    if finish in surfaces:
+        image='T_'+surfaces[finish]
         normal=tree.nodes.new('ShaderNodeNormalMap')
         normal.location=(-470,-290)
         for k in range(2):
@@ -64,6 +57,7 @@ def paint(name, value, finish=2):
     return m
 
 
+mortar=paint('Lime and sandstone',(.85,.89,.98),10)
 wall=paint('Lichen ashlar',(.90,.95,1.),0)
 floor=paint('Worn flags',(.81,.87,.94),1)
 trim=paint('Limestone',(.47,.42,.338))
@@ -175,10 +169,12 @@ def finish(label, bevel=1.4):
         axis=max(range(3),key=lambda j:abs(face.normal[j]))
         for j in face.loop_indices:
             x,y,z=mesh.vertices[mesh.loops[j].vertex_index].co
-            scale=(1600 if mat['finish']==7 else 610 if mat['finish']==0 else 715 if mat['finish']==1 else 260)
+            scale={0:610,1:715,7:1600,8:210,9:395,10:533,11:402}.get(mat['finish'],260)
             uv.data[j].uv=((y if axis==0 else x)/scale,(y if axis==2 else z)/scale)
             rg.data[j].uv=(r,1-g)
-            bf.data[j].uv=(b,1-mat['finish']/8)
+            # Each mesh uses one of three material pairs in Unreal.
+            k=mat['finish']
+            bf.data[j].uv=(b,1-(k%2 if k>=8 else k)/8)
     export=mesh.copy()
     export.materials.clear()
     export.materials.append(wall)
@@ -209,14 +205,14 @@ for i in range(8):
 finish('Curtain',2)
 
 # A thick pier, plus companions for a gallery edge and sloping stair.
-block(0,0,260,236,236,520,wall)
+block(0,0,260,236,236,520,mortar)
 for z,w,h,m in [(45,284,90,dark),(103,264,26,trim),(415,259,34,trim),(470,281,70,grey),(507,310,26,trim)]:
     block(0,0,z,w,w,h,m)
 for i in (-1,1):
     for j in (-1,1):
         post(105*i,105*j,112,29,306,grey,26,8)
 finish('Pier',2)
-block(0,0,105,322,574,210,wall)
+block(0,0,105,322,574,210,mortar)
 block(0,0,36,345,598,72,dark)
 block(0,0,214,348,600,34,trim)
 for i in (-1,1):
@@ -694,9 +690,329 @@ for j in range(2):
         polygon([a,a+1,ix+1,ix],granite)
 finish('Range',0)
 
+# Small wings in the outer curtain. Local X runs away from the courtyard.
+vesper=paint('Oxidised corner keys',(.98,.98,.98),11)
+bark=paint('Pine bark',(.95,.88,.79),8)
+moss=paint('Wood sorrel',(.92,.93,.84),9)
+jade=paint('Verdant glass',(.044,.593,.243),4)
+lilac=paint('Moonstone',(.19,.095,.64),4)
+fern=[paint('Frond %d'%i,c,5) for i,c in enumerate([
+    (.036,.112,.049),(.069,.193,.062),(.157,.302,.073),(.36,.433,.072)])]
+wax=paint('Beeswax',(.894,.635,.337))
+
+
+def arch_point(t,s,outer=0):
+    return s*(240*cos(t*pi/2)+outer*(1-.41*t)),198+242*t+.71*outer*t
+
+
+def passage(forest):
+    # Three rings of dressed voussoirs around a deep arch. The grille and
+    # pendants stop above the playable opening.
+    glow=jade if forest else azure
+    for s in (-1,1):
+        block(155,s*525,260,310,570,520,mortar)
+        for i in range(18):
+            a,b=i/18,(i+1)/18
+            p,q=arch_point(a,s),arch_point(b,s)
+            slab(155,[p,q,(q[0],520),(p[0],520)],310,mortar)
+            for x in (-5,315):
+                for w,t,depth,m in [(0,13,39,dark),(13,45,33,trim if i%2 else grey),(45,52,21,bronze)]:
+                    slab(x,[arch_point(a,s,w),arch_point(a,s,t),arch_point(b,s,t),arch_point(b,s,w)],depth,m)
+            for x in (41,152,269):
+                slab(x,[p,q,arch_point(b,s,-10),arch_point(a,s,-10)],15,grey)
+        for x in (-12,321):
+            for y in (270,325,661):
+                for z,h,r,t,m in [(0,32,41,41,dark),(32,13,40,29,trim),(45,128,24,24,grey),
+                                  (173,16,27,42,trim),(189,13,42,42,bronze)]:
+                    post(x,s*y,z,r,h,m,t,10)
+            block(x,s*512,29,60,492,58,dark)
+            block(x,s*512,70,62,491,24,trim)
+            block(x,s*517,457,48,493,21,grey)
+            block(x,s*510,490,50,584,19,bronze)
+        # Recessed paired lancets and hanging lanterns.
+        for y in (483,597):
+            lancet(-12,s*y,114,42,167,11,30,trim)
+            lancet(-15,s*y,114,37,167,5,21,iron,glow)
+        for z,r,h,t,m in [(132,11,46,26,iron),(178,34,11,32,bronze),
+                          (189,25,78,25,glow),(267,34,12,34,bronze),(279,35,34,5,iron)]:
+            post(-60,s*370,z,r,h,m,t,8)
+        block(-33,s*370,170,76,15,12,bronze)
+        for i in range(6):
+            a=i*pi/3
+            post(-60+25*cos(a),s*370+25*sin(a),186,3,84,iron,None,6)
+    for x in (-34,340):
+        slab(x,[(0,403),(54,456),(0,515),(-54,456)],28,bronze)
+        slab(x,[(0,422),(32,456),(0,494),(-32,456)],33,glow)
+    if forest:
+        # Trailing vines grow over the dressed stones without masking the arch.
+        vines=Random(615)
+        for s in (-1,1):
+            for i in range(17):
+                y=s*(232+i*32)
+                length=vines.randint(5,19)
+                for j in range(length):
+                    z=526-j*15
+                    y+=vines.uniform(-8,8)
+                    x=-53-vines.uniform(0,8)
+                    shaft((x,y,z),(x,y,z-17),1.8,1.8,fern[0],5)
+                    for sign in (-1,1):
+                        l=sign*vines.uniform(14,32)
+                        slab(x-2,[(y,z),(y+l*.72,z+5),(y+l,z-19),
+                                 (y+l*.32,z-11)],2,fern[vines.randint(0,2)])
+    finish('WildGate' if forest else 'CryptGate',1.25)
+
+
+for forest in (False,True):
+    passage(forest)
+
+# The nave. Recessed grille bays are separated by bundled half columns.
+block(890,0,-40,1780,1620,80,vesper)
+block(984,0,555,1352,1600,70,mortar)
+block(1715,0,260,130,1620,520,mortar)
+for s in (-1,1):
+    block(980,s*727,262,1360,148,524,mortar)
+    for y,z,w,h,m in [(591,45,117,90,dark),(587,98,126,17,trim),
+                      (617,339,78,132,mortar),(546,314,63,29,trim),(523,335,90,16,bronze)]:
+        block(980,s*y,z,1340,w,h,m)
+    for x in (545,1005,1465):
+        block(x,s*639,209,362,14,207,dark)
+        for j in range(-5,6):
+            post(x+30*j,s*563,100,6,221,iron,None,8)
+            post(x+30*j,s*563,203,9,12,bronze,None,8)
+        for z in (136,274):
+            block(x,s*563,z,345,14,11,bronze)
+        for z in (130,206):
+            block(x,s*620,z,228,41,64,grey)
+            block(x,s*618,z+32,260,61,12,trim)
+            block(x,s*594,z,69,9,25,bronze)
+    for x in (337,769,1239,1617):
+        block(x,s*603,152,127,134,304,mortar)
+        for u in (-37,0,37):
+            post(x+u,s*551,28,21,248,trim if u else grey,None,10)
+        for z,w,h,m in [(24,75,48,dark),(56,73,14,bronze),(257,68,31,grey),(283,85,23,trim)]:
+            block(x,s*561,z,w*2,111,h,m)
+        for i in range(14):
+            a,b=i*pi/28,(i+1)*pi/28
+            def vault(t,w):
+                return (s*(514+w)*cos(t),281+(214+w)*sin(t))
+            slab(x,[vault(a,0),vault(b,0),vault(b,35),vault(a,35)],59,trim if i%3 else grey)
+            slab(x,[vault(a,-7),vault(b,-7),vault(b,1),vault(a,1)],22,bronze)
+    for x in (540,1002,1430):
+        for j in (-1,1):
+            def rib(t):
+                return x+206*j*(1-t),s*523*(1-t),276+236*(2*t-t*t)
+            for i in range(10):
+                shaft(rib(i/10),rib((i+1)/10),12,12,grey,8)
+        post(x,0,481,22,32,bronze,36)
+    # Bronze borders frame the recessed vault and its aisle.
+    for y in (204,218):
+        block(985,s*y,1,1320,5,2,bronze)
+    lancet(1631,s*380,78,74,187,19,43,trim)
+    lancet(1620,s*380,78,62,187,6,28,iron,azure)
+    for i in range(4):
+        block(1604,s*380,123+33*i,11,120,7,bronze)
+    post(1574,s*241,0,28,420,trim,None,12)
+    post(1574,s*241,0,39,90,grey,None,10)
+# Sapphire radial glass, star tracery and suspended brass censer.
+for i in range(24):
+    a,b=i*pi/12,(i+1)*pi/12
+    slab(1622,[(0,283),(157*cos(a),283+157*sin(a)),(157*cos(b),283+157*sin(b))],
+         15,azure if i%2 else lilac)
+    shaft((1606,0,283),(1606,159*cos(a),283+159*sin(a)),3,6,iron,6)
+    if i%2:
+        ring(1597,102*cos(a),283+102*sin(a),30,6,14,bronze,16)
+for r,t,d,m in [(198,31,42,grey),(170,14,41,trim),(157,7,30,bronze),(65,9,30,iron),(42,11,36,bronze)]:
+    ring(1596,0,283,r,t,d,m,48)
+ring(1586,0,283,31,30.9,22,amber,16)
+for i in range(8):
+    a=i*pi/4
+    slab(1584,[(x*cos(a)-y*sin(a),283+x*sin(a)+y*cos(a))
+               for x,y in [(36,0),(66,12),(136,0),(66,-12)]],11,gold)
+for x in (561,1003):
+    for i in range(8):
+        a,b=i*pi/4,(i+1)*pi/4
+        def rim(t,h):
+            return x+89*cos(t),89*sin(t),h
+        shaft(rim(a,391),rim(b,391),7,7,bronze)
+        if i%2:
+            shaft((x,0,499),rim(a,392),3,3,iron,6)
+        post(*rim(a,397),7,23,wax,None,8)
+        post(*rim(a,420),5,17,honey,1,8)
+finish('Crypt',.95)
+
+# Sarcophagus of the last warden. Gilded sword on a chamfered lid.
+for z,w,l,h,m in [(11,242,418,22,dark),(28,223,399,13,trim),(39,203,388,9,bronze),
+                  (72,189,365,59,mortar),(107,212,389,14,bronze),(120,228,409,15,grey)]:
+    block(0,0,z,w,l,h,m)
+for s in (-1,1):
+    for y in range(-150,151,50):
+        post(s*96,y,42,8,66,trim,None,8)
+    block(s*106,0,73,13,77,52,iron)
+    ring(s*116,0,71,22,5,12,gold)
+block(0,0,133,200,375,12,trim)
+block(0,0,142,146,328,9,dark)
+block(0,20,151,18,247,9,ivory)
+block(0,-95,158,115,17,13,bronze)
+block(0,-122,159,12,56,11,gold)
+post(0,-154,155,17,9,azure,None,8)
+finish('Tomb',1.65)
+
+random=Random(513)
+post(0,0,0,59,15,grey,49,10)
+post(0,0,15,45,42,mortar,None,10)
+post(0,0,57,51,13,bronze,55,10)
+post(0,0,70,53,9,dark,None,10)
+for j in range(10):
+    a=j*2*pi/9
+    x,y=(34*cos(a),34*sin(a)) if j<9 else (0,0)
+    h=random.uniform(14,46) if j<9 else 63
+    post(x,y,78,8,h,wax,None,9)
+    post(x,y,78+h,4,9,amber,6,7)
+    post(x,y,87+h,6,16,honey,0.9,7)
+finish('Votive',.75)
+
+# Irregular pavers fade into a moss bed at the entrance.
+random=Random(746)
+block(890,0,-40,1780,1620,80,moss)
+path=paint('Path stone',(.178,.174,.144))
+for i in range(10):
+    for j in range(-1,2):
+        if i>=3 and (i,j) in ((3,-1),(6,1),(8,-1),(9,1)):
+            continue
+        x=60+119*i+random.uniform(-6,6)
+        y=j*125+random.uniform(-9,9)+24*sin(i)
+        n=8
+        w=random.uniform(45,60)
+        outline=[(x+w*cos(a*pi/4)*random.uniform(.91,1.08),
+                  y+w*sin(a*pi/4)*random.uniform(.93,1.12)) for a in range(n)]
+        z=random.uniform(1,4)
+        solid([(u,v,-8) for u,v in outline],[(u,v,z) for u,v in outline],path if i%2 else grey)
+# Copper-coloured fallen leaves and young grass along both sides of the trail.
+leafgold=paint('Fallen beech',(.532,.183,.027),5)
+for i in range(324):
+    x=random.uniform(10,1664)
+    y=random.uniform(-629,629)
+    a=random.uniform(0,2*pi)
+    size=random.uniform(3,10)
+    z=4.75 if abs(y)<191 else 1.1
+    outline=[(x+size*cos(t+a),y+size*sin(t+a)) for t in (0,1.04,3.54,4.29)]
+    solid([(u,v,z-.6) for u,v in outline],[(u,v,z+random.random()) for u,v in outline],
+          random.choice((leafgold,fern[2],fern[3])))
+finish('WildFloor',0)
+
+
+def rock(x,y,z,r,h,mat,n=9):
+    pts=[(x+r*cos(a*2*pi/n)*random.uniform(.76,1.15),
+          y+r*sin(a*2*pi/n)*random.uniform(.72,1.06)) for a in range(n)]
+    def band(s,t):
+        return [(x+(u-x)*s,y+(v-y)*s,z+t*h+random.uniform(-.054,.054)*h) for u,v in pts]
+    a,b,c,d=band(.82,0),band(1,.38),band(.69,.85),band(.32,1)
+    solid(a,b,mat)
+    solid(b,c,mat)
+    solid(c,d,moss)
+
+
+for i in range(5):
+    rock(-188+93*i,0,-48,random.uniform(95,137),random.uniform(220,332),grey)
+for i in range(8):
+    rock(random.uniform(-194,194),-82,-20,random.uniform(22,70),random.uniform(48,142),path)
+finish('MossBank',0)
+
+# High trunks with buttressed roots, knotted boughs and layered sprays of needles.
+def spray(a,b,w,m):
+    a,b=Vector(a),Vector(b)
+    cross=(b-a).cross(Vector((0,0,1))).normalized()
+    mid=a.lerp(b,.47)
+    pts=[tuple(a),tuple(mid+cross*w),tuple(b),tuple(mid-cross*w)]
+    solid(pts,[tuple(Vector(p)+Vector((0,0,1.5))) for p in pts],m)
+
+
+form([(0,0,0,124,111),(1,-4,69,69,73),(-7,1,227,52,48),(3,-12,473,41,38),
+      (-26,-3,764,24,28),(-10,16,1128,5,4)],bark,17)
+for i in range(11):
+    t=i*2*pi/11
+    l=random.uniform(102,186)
+    shaft((42*cos(t),42*sin(t),114),(l*cos(t),l*sin(t),1),24,8,bark)
+for i in range(42):
+    t=i*2.4
+    z=382+i*17
+    reach=(1120-z)*.31+66
+    base=Vector((-8,0,z))
+    out=Vector((cos(t),sin(t),0))
+    right=Vector((-sin(t),cos(t),0))
+    end=base+out*reach+Vector((0,0,random.uniform(-74,77)))
+    shaft(base,end,12,3,bark)
+    for k in range(1,8):
+        start=base.lerp(end,k/8)
+        for s in (-1,1):
+            tip=start+out*69+s*right*(96-k*9)+Vector((0,0,random.uniform(-78,14)))
+            spray(start,tip,random.uniform(11,24),random.choice([leaf,fern[0],fern[1]]))
+            for j in range(3):
+                frond=start.lerp(tip,.2*j)
+                spread=right*(20-4*j)*(-1 if j%2 else 1)
+                spray(frond,frond.lerp(tip,.68)+spread-Vector((0,0,15)),9,leaf if j%2 else fern[0])
+finish('Yew',0)
+
+# Paired leaflets, flowers, grass and mushrooms soften the edges of the path.
+for j in range(9):
+    a=2*pi*j/9
+    d=Vector((cos(a),sin(a),0))
+    b=Vector((-sin(a),cos(a),0))
+    reach=random.uniform(59,115)
+    high=random.uniform(34,103)
+    def stem(t):
+        return d*(reach*t)+Vector((0,0,high*(1.9*t-1.42*t*t)))
+    for k in range(8):
+        u,v=k/8,(k+1)/8
+        shaft(stem(u),stem(v),1.6,1,fern[2],5)
+        for s in (-1,1):
+            spray(stem(u),stem(v)+s*b*(4+20*sin(pi*v))+d*12+Vector((0,0,7)),6,
+                  fern[(j+k)%3+1])
+for j in range(100):
+    t=random.uniform(0,2*pi)
+    r=random.uniform(2,89)
+    a=Vector((cos(t)*r,sin(t)*r,-2))
+    spray(a,a+Vector((18*cos(t),18*sin(t),random.uniform(24,54))),4,fern[j%3])
+caps=paint('Vermilion cap',(.577,.044,.008))
+for x,y in [(74,26),(52,54),(-48,27),(-88,-26),(-42,-79)]:
+    post(x,y,0,4,18,ivory,3)
+    post(x,y,16,13,8,caps,5)
+    post(x,y,24,5,1,ivory,5)
+for i in range(4):
+    x,y=random.uniform(-41,41),random.uniform(-34,34)
+    h=random.uniform(65,118)
+    shaft((x,y,0),(x+18,y,h),2,.9,fern[1])
+    for j in range(6):
+        post(x+14+6*cos(j*2.4),y+6*sin(j*2.4),h-j*5,5,7,lilac if i%2 else amber,2,6)
+finish('Thicket',0)
+
+# A split stone ring frames a brass tree, distinct from the collectible silhouettes.
+for z,r,h,m,t in [(0,171,31,mortar,157),(31,159,12,grey,159),(43,136,35,path,129),
+                 (78,139,8,bronze,139),(86,148,22,trim,148),(108,142,8,dark,135)]:
+    post(0,0,z,r,h,m,t,12)
+for radius,w,depth,m in [(155,27,66,grey),(138,8,71,bronze),(122,4,69,jade)]:
+    ring(0,0,252,radius,w,depth,m,40)
+for i in range(12):
+    a=i*pi/6
+    slab(-37,[(r*cos(a+b),252+r*sin(a+b)) for r,b in [(121,0),(144,.073),(170,0),(144,-.073)]],16,gold)
+    shaft((-51,144*cos(a),252+144*sin(a)),(-43,144*cos(a),252+144*sin(a)),4,4,jade,6)
+for s in (-1,1):
+    for j in range(3):
+        shaft((-6,0,204),(-6,s*(25+34*j),131),11,3,bronze)
+    shaft((-3,0,209),(-3,s*74,278),14,6,bronze)
+    for j in range(3):
+        shaft((-3,s*(20+j*22),235+j*17),(-3,s*(25+j*28),340-j*9),8,3,bronze)
+        ring(-5,s*(25+j*28),340-j*9,13,12.9,19,jade,10)
+shaft((0,0,121),(0,0,351),21,5,bronze)
+ring(-5,0,351,18,17.9,21,amber,12)
+finish('Shrine',1.)
+
 # Give the source kit a usable opening view. FBX files keep their local origins.
 from mathutils import Vector
 positions={
+    'WildGate':(-1180,2300), 'WildFloor':(-1180,2300), 'Yew':(-500,2760),
+    'Thicket':(-620,2540), 'Shrine':(250,2300), 'MossBank':(-230,3010),
+    'CryptGate':(-1280,-630), 'Crypt':(-1280,-630), 'Tomb':(-105,-630), 'Votive':(-140,-339),
     'Crag':(9450,5550), 'Minster':(8400,240), 'Spire':(7350,-3690),
     'Curtain':(5100,4630), 'Fir':(5270,2820), 'Window':(4980,1030),
     'Arch':(4760,-610), 'Pier':(4520,-1910), 'Stair':(4050,-3770),

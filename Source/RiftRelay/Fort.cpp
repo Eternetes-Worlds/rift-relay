@@ -73,12 +73,15 @@ namespace
     // Mesh dimensions and origins come from Tools/FortKit.py. Physics uses
     // simple, independently batched shapes so trim never catches a capsule.
     enum EPart { Deck, Curtain, Pier, Cover, Rail, Stair, Arch, Minster, Spire, Window, West, East, Beacon, Fir, Crag, Seal,
-        Court, Portal, Sanctum, Chalice, Crown, Canopy, Sentinel, Fountain, Flow, Pine, Range };
+        Court, Portal, Sanctum, Chalice, Crown, Canopy, Sentinel, Fountain, Flow, Pine, Range,
+        WildGate, CryptGate, WildFloor, Crypt, Tomb, Yew, Thicket, Shrine, MossBank, Votive };
     const TCHAR* const Parts[]={TEXT("Deck"),TEXT("Curtain"),TEXT("Pier"),TEXT("Cover"),
         TEXT("Rail"),TEXT("Stair"),TEXT("Arch"),TEXT("Minster"),TEXT("Spire"),TEXT("Window"),
         TEXT("West"),TEXT("East"),TEXT("Beacon"),TEXT("Fir"),TEXT("Crag"),TEXT("Seal"),
-        TEXT("Court"),TEXT("Portal"),TEXT("Sanctum"),TEXT("Chalice"),TEXT("Crown"),TEXT("Canopy"),TEXT("Sentinel"),TEXT("Fountain"),TEXT("Flow"),TEXT("Pine"),TEXT("Range")};
-    static_assert(UE_ARRAY_COUNT(Parts)==Range+1);
+        TEXT("Court"),TEXT("Portal"),TEXT("Sanctum"),TEXT("Chalice"),TEXT("Crown"),TEXT("Canopy"),TEXT("Sentinel"),TEXT("Fountain"),TEXT("Flow"),TEXT("Pine"),TEXT("Range"),
+        TEXT("WildGate"),TEXT("CryptGate"),TEXT("WildFloor"),TEXT("Crypt"),TEXT("Tomb"),TEXT("Yew"),
+        TEXT("Thicket"),TEXT("Shrine"),TEXT("MossBank"),TEXT("Votive")};
+    static_assert(UE_ARRAY_COUNT(Parts)==Votive+1);
 }
 
 void FRelayCourt::BuildFort()
@@ -246,7 +249,7 @@ void FRelayCourt::BuildFort()
         {
             for (double Y : {1010.,3060.,5050.})
             {
-                if (X==0. && S<0 && Y==5050.) continue;
+                if (X==0. && Y==5050.) continue;
                 Place(Pier,{X,S*Y,0});
                 Solid({X,S*Y,260},{262,262,520});
                 const double Face=X>0 ? -1. : 1.;
@@ -258,7 +261,7 @@ void FRelayCourt::BuildFort()
             // Block only the high arch crown, leaving an unobstructed lintel.
             Solid({X,S*804.,371},{155,154,294});
             Place(Arch,{X,S*2035.,0},0,{2.,4.31,1});
-            if (X!=0. || S>0) Place(Arch,{X,S*4055.,0},0,{2.,4.18,1});
+            if (X!=0.) Place(Arch,{X,S*4055.,0},0,{2.,4.18,1});
         }
     }
     for (int S : {-1,1})
@@ -268,15 +271,108 @@ void FRelayCourt::BuildFort()
         const auto Crest=S==1 ? East : West;
         // The tall outer barrier is above the highest launch reachable in play.
         Solid({S*8200.,0,2550},{400,11600,5400});
-        Solid({0,S*5800.,2550},{16400,400,5400});
+        // The wing opposite each relic opens onto a small room outside the curtain.
+        // Coordinates in the Blender kit run outwards from the threshold along +X.
+        const bool Wood=S<0;
+        const double Level=Wood ? 600. : 0.;
+        const FRotator FacingOut(0,S*90.,0);
+        const auto Wing=[&](double Depth,double Side,double Up)
+        {
+            return FVector(-S*Side,S*(5600.+Depth),Level+Up);
+        };
+        auto Stop=[&](double D,double Y,double Z,double W,double L,double H)
+        {
+            Solid(Wing(D,Y,Z),{W,L,H},FacingOut);
+        };
+        Place(Wood ? WildGate : CryptGate,Wing(0,0,0),FacingOut.Yaw);
+        Place(Wood ? WildFloor : Crypt,Wing(0,0,0),FacingOut.Yaw);
+        Stop(890,0,-40,1780,1620,80);
+        // Keep the entire back wall of the chapel on the other storey.
+        if (Wood)
+        {
+            Place(Curtain,{0,-5730,0},-90,{1,1.013,.395});
+            Stop(155,0,-355,310,1620,710);
+        }
+        Place(Curtain,Wing(130,0,520),FacingOut.Yaw,{1,1.013,Wood ? .32 : .66});
+        Stop(155,0,2710,310,1620,4380);
+        Stop(155,0,477,310,184,86);
+        Stop(1720,0,2340,140,1620,4800);
+        for (int I : {-1,1})
+        {
+            Solid({I*4505.,S*5800.,2550},{7390,400,5400});
+            Place(Curtain,{I*1205.,S*5730.,0},S*90.,{1,.494,1});
+            Stop(154,I*525,260,308,570,520);
+            Stop(154,I*207,390,308,66,260);
+            Stop(154,I*133,449,308,82,142);
+            Stop(980,I*735,2340,1340,150,4800);
+            Firelight(Wing(-131,I*370,226),Wood ? 0x99ffb4 : 0xff9534,39);
+        }
+        if (Wood)
+        {
+            // Logs, roots and the stone circle occupy the margins of the clearing.
+            Place(Shrine,Wing(1430,0,0),FacingOut.Yaw);
+            Stop(1430,0,58,306,380,116);
+            Stop(1430,0,266,96,274,300);
+            for (int I : {-1,1})
+            {
+                for (int J=0;J<3;++J)
+                {
+                    const double D=530.+J*480.+I*51.;
+                    const double Y=I*(J==1 ? 593. : 521.);
+                    Place(Yew,Wing(D,Y,-9),J*135.+I*44.,FVector(J==1 ? 1.18 : 1.));
+                    Stop(D,Y,545,135,135,1090);
+                    Place(Thicket,Wing(D-80,I*424,0),I*103.+J*59.);
+                    Place(Thicket,Wing(D+114,I*524,0),J*64.,FVector(.84));
+                    Place(MossBank,Wing(527.+J*455.,I*747,-22),FacingOut.Yaw,{1,1,J==1 ? 1.23 : 1.});
+                }
+                Place(MossBank,Wing(1727,I*445,-24),0,{1.14,1,1.26});
+                Place(Thicket,Wing(1435,I*262,0),I*130.);
+                Place(Thicket,Wing(-30,I*570,0),I*85.,FVector(.82));
+                Place(Pine,Wing(2600,I*316,-460),I*29.,FVector(1.07));
+                for (int J=0;J<4;++J)
+                    Place(Pine,Wing(432+396*J,I*(1310.+51*J),-420),J*71.,FVector(1.08+.05*J));
+            }
+            Place(MossBank,Wing(1760,0,-41),0);
+            for (int I=-2;I<=2;++I)
+                Place(Yew,Wing(1925.+63*(I%2),I*302.,-113),61.*I,FVector(1.38));
+            for (int I : {-1,1})
+            {
+                Place(Thicket,Wing(1014,I*291,0),I*67.,FVector(.63));
+                Place(Thicket,Wing(601,I*282,0),I*35.,FVector(.44));
+            }
+            Firelight(Wing(1190,0,235),0x67edba,52);
+            Firelight(Wing(730,-138,438),0xffce81,109);
+        }
+        else
+        {
+            Stop(980,0,565,1340,1320,90);
+            Place(Tomb,Wing(1175,0,0),FacingOut.Yaw);
+            Stop(1175,0,74,242,418,148);
+            for (int I : {-1,1})
+            {
+                Stop(990,I*600,162,1320,120,324);
+                // Match the curvature of the side vaults with stepped high blockers.
+                Stop(990,I*485,433,1320,110,174);
+                for (double D : {529.,1006.,1483.})
+                {
+                    Place(Votive,Wing(D,I*491,0),I*52.);
+                    Stop(D,I*491,41,108,105,82);
+                    Firelight(Wing(D,I*421,149),0xff822e,26);
+                }
+                Place(Votive,Wing(1140,I*287,0),I*45.);
+                Stop(1140,I*287,41,108,105,82);
+            }
+            Firelight(Wing(1430,0,275),0x407dff,72);
+            Firelight(Wing(960,0,259),0xffae51,36);
+            Firelight(Wing(510,0,262),0x819dff,41);
+        }
         for (int J=-3;J<=3;++J)
             Place(Curtain,{S*8130.,J*1600.,0},Facing);
         for (int J=0;J<10;++J)
-            Place(Curtain,{-7200.+J*1600,S*5730.,0},S*90.);
+            if (J!=4 && J!=5) Place(Curtain,{-7200.+J*1600,S*5730.,0},S*90.);
         Place(Minster,{End+S*492.,0,0},Facing,{1,1.38,1.24});
         Place(Crest,{S*7970.,0,732},Facing,{1.45,1.45,1.45});
-        if (S<0) Place(Window,{0,S*5550.,594},S*90.);
-        Place(Spire,{0,S*6130.,-180},0,{1.23,1.23,.86});
+        for (int I : {-1,1}) Place(Spire,{I*1360.,S*6350.,-180},0,{.85,.85,.77});
 
         // Sight breaks at the edge of each base protect both spawn levels.
         Block(S*5900.,0,0);
@@ -358,7 +454,8 @@ void FRelayCourt::BuildFort()
             const double A=(I+Forest.FRandRange(-.35,.35))*.075;
             const double D=7790.+L*2290.+Forest.FRandRange(-360.,460.)+FMath::Abs(FMath::Sin(A))*2760.;
             const double Height=Forest.FRandRange(1.63,2.38)+L*.61+.18*FMath::Sin(I*1.3);
-            const FVector P(D*FMath::Sin(A),-D*FMath::Cos(A),-210.);
+            const double Gap=FMath::Abs(A)<.19 ? 1150. : 0.;
+            const FVector P(D*FMath::Sin(A),-D*FMath::Cos(A)-Gap,-210.);
             Place(Pine,P,I*137.,{Height*.63,Height*.63,Height});
             Place(Fir,P+FVector(440.,-340.,0.),I*57.,FVector(Height*.96));
         }
