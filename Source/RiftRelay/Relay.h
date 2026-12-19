@@ -35,6 +35,14 @@ namespace Relay
     enum Phase { Lobby, Ready, Live, Break, Results };
     constexpr int LostFort=5, ArenaCount=LostFort+1;
     constexpr int FortPlayers=16;
+    // A seat is reused when somebody leaves. Combat IDs remain unique within a match.
+    struct FSeat
+    {
+        int Slot=INDEX_NONE;
+        ARunner* Replace=nullptr;
+    };
+    FSeat FindSeat(const TArray<ARunner*>& Pilots, bool Elimination);
+    int BotCount(int Arena, int Requested, int Humans);
     inline int BotLimit(int Arena) { return Arena==LostFort ? FortPlayers-1 : 9; }
     enum Item { Med, Shield, Burst, Nova, Pad, Core, Rapid, Heart, Aegis };
     constexpr int SuperCap=200, SpawnHP=100, SpawnArmor=50;
@@ -166,6 +174,8 @@ class ARelayMode : public AGameModeBase
 public:
     ARelayMode();
     virtual void PreLogin(const FString& Options, const FString& Address, const FUniqueNetIdRepl& UniqueId, FString& Error) override;
+    virtual APlayerController* Login(UPlayer* NewPlayer, ENetRole InRemoteRole, const FString& Portal, const FString& Options,
+        const FUniqueNetIdRepl& UniqueId, FString& Error) override;
     virtual void InitGameState() override;
     virtual void StartPlay() override;
     virtual AActor* ChoosePlayerStart_Implementation(AController* Player) override;
@@ -369,6 +379,7 @@ public:
     UPROPERTY(Transient) TObjectPtr<class UChampionBody> Body;
     UPROPERTY(Transient) TArray<FRelayWeapon> WeaponModels;
     UPROPERTY(Transient) TObjectPtr<USceneComponent> AuraRing;
+    int32 SpawnSlot=INDEX_NONE; // Server only. Even and odd starts belong to opposite teams.
     UPROPERTY(Replicated) int32 ID = -1;
     UPROPERTY(Replicated) FString Alias;
     UPROPERTY(Replicated) int32 Side = 0;

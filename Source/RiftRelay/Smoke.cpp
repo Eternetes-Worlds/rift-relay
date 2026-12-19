@@ -8,6 +8,7 @@
 #include "Camera/CameraComponent.h"
 #include "Engine/World.h"
 #include "Engine/Engine.h"
+#include "Kismet/GameplayStatics.h"
 #include "GameFramework/CharacterMovementComponent.h"
 #include "UnrealClient.h"
 #include "Misc/Paths.h"
@@ -545,6 +546,98 @@ void ARelayState::TestTick()
                         FCollisionObjectQueryParams(ECC_WorldStatic)),TEXT("Fort relic chamber has ceiling"));
                 }
                 Expect(FortStairs().Num()==8 && Seen.Num()==Waypoints.Num(),TEXT("Fort connected navigation graph"));
+                Expect(BotCount(LostFort,99,0)==16 && BotCount(LostFort,16,1)==15 &&
+                    BotCount(LostFort,16,2)==14 && BotCount(LostFort,16,16)==0 &&
+                    BotCount(0,16,1)==9,TEXT("bot caps include dedicated, listen and full servers"));
+
+                // Use the real login, possession, logout and round reset paths.
+                auto AddGuest=[&]() -> ARunner*
+                {
+                    APlayerController* Guest=UGameplayStatics::CreatePlayer(this,1,true);
+                    auto* Pilot=Guest ? Cast<ARunner>(Guest->GetPawn()) : nullptr;
+                    Expect(Pilot && !Pilot->Bot && Pilot!=A,TEXT("second human has a pawn"));
+                    return Pilot;
+                };
+                auto Leave=[](ARunner* Guest)
+                {
+                    UGameplayStatics::RemovePlayer(CastChecked<APlayerController>(Guest->GetController()),true);
+                };
+                auto Balanced=[&]()
+                {
+                    int BluePilots=0, BotTotal=0;
+                    TSet<int> Seats;
+                    for (auto* Member : Roster())
+                    {
+                        if (Member->Side!=Member->SpawnSlot%2) return false;
+                        BluePilots+=Member->Side==0;
+                        BotTotal+=Member->Bot;
+                        Seats.Add(Member->SpawnSlot);
+                    }
+                    return Seats.Num()==16 && BluePilots==8 && BotTotal==14 && Roster().Num()==16;
+                };
+
+                GM->BeginMatch(TDM,15,50,5,0,LostFort);
+                SetPhase(Live,300);
+                const auto OriginalSeat=FindSeat(Roster(),false);
+                if (!OriginalSeat.Replace) { Expect(false,TEXT("full game has replaceable AI")); return; }
+                OriginalSeat.Replace->DuelOpponent=A;
+                A->DuelOpponent=OriginalSeat.Replace;
+                OriginalSeat.Replace->Kills=5;
+                Blue=6; Red=5;
+                auto* Guest=AddGuest();
+                if (!Guest) return;
+                Expect(Balanced() && Guest->Side!=A->Side && Guest->SpawnSlot==OriginalSeat.Slot &&
+                    !IsValid(OriginalSeat.Replace) && !A->DuelOpponent && !Guest->Kills &&
+                    Guest->HP==SpawnHP && Blue==6 && Red==5,TEXT("TDM bot replaced without extra slot or score transfer"));
+                Leave(Guest);
+
+                GM->BeginMatch(LTS,15,3,2,0,LostFort);
+                SetPhase(Live,120);
+                CheckResult();
+                auto* Survivor=FindSeat(Roster(),true).Replace;
+                if (!Survivor) { Expect(false,TEXT("LTS has a live pilot")); return; }
+                Survivor->HP=37; Survivor->Armor=13; Survivor->Rounds[Eagle]=2;
+                Survivor->Kills=3; Survivor->Firing=true;
+                const auto Previous=Survivor->GetActorLocation();
+                Guest=AddGuest();
+                if (!Guest) return;
+                Expect(Balanced() && Guest==Survivor,TEXT("LTS transfers the living pawn and keeps both teams at eight"));
+                Expect(Guest->HP==37 && Guest->Armor==13 && Guest->Rounds[Eagle]==2,
+                    TEXT("LTS keeps the life and ammo of a replaced survivor"));
+                Expect(!Guest->Kills && !Guest->Firing,TEXT("no inherited kills or automatic fire"));
+                const auto Delta=Guest->GetActorLocation()-Previous;
+                UE_LOG(LogTemp,Display,TEXT("RR seat position delta %s"),*Delta.ToString());
+                // Character::Restart may settle a newly spawned capsule onto the floor.
+                Expect(Delta.Size2D()<.1 && FMath::Abs(Delta.Z)<6.,TEXT("handoff stays at the same spot"));
+                Leave(Guest);
+
+                // Recreate the old collision: the disconnected guest leaves slot
+                // 15 free, but the next connection now has combat ID 16.
+                GM->BeginMatch(LTS,14,3,2,0,LostFort);
+                SetPhase(Live,120);
+                CheckResult();
+                Guest=AddGuest();
+                if (!Guest) return;
+                Expect(Guest->SpawnSlot==15 && Guest->HP==0 && Balanced(),TEXT("free slot never removes a bot or grants a midround life"));
+                Leave(Guest);
+                Guest=AddGuest();
+                if (!Guest) return;
+                Expect(Guest->ID==16 && Guest->SpawnSlot==15 && !Guest->HP && Balanced(),TEXT("rejoin reuses start but not combat ID"));
+                NewRound();
+                TSet<FVector> Locations;
+                for (auto* Member : Roster()) Locations.Add(Member->GetActorLocation());
+                Expect(Locations.Num()==16 && Guest->HP==SpawnHP && Guest->GetActorLocation().X>0,
+                    TEXT("reconnected LTS team has 16 distinct spawns"));
+                Leave(Guest);
+                GM->BeginMatch(LTS,15,3,2,0,LostFort);
+                SetPhase(Live,120);
+                CheckResult();
+                for (auto* Member : Roster()) if (Member->Side==1) Member->HP=0;
+                Guest=AddGuest();
+                if (!Guest) return;
+                Expect(Balanced() && Guest->HP==0,TEXT("replacing an eliminated bot never revives it"));
+                Leave(Guest);
+                if (Failed) return;
             }
             GM->BeginMatch(DM,3,15,1,0,NextMap==LostFort ? 0 : NextMap);
             Expect(Built==(NextMap==LostFort ? 0 : NextMap) && IsValid(Geometry),TEXT("arena rebuild"));

@@ -32,25 +32,135 @@ AActor* ARelayMode::ChoosePlayerStart_Implementation(AController* Player)
     return Super::ChoosePlayerStart_Implementation(Player);
 }
 
+namespace
+{
+    const TCHAR* const BotNames[] = {
+        TEXT("Sable"), TEXT("Mica"), TEXT("Vela"), TEXT("Coda"), TEXT("Pico"), TEXT("Zola"), TEXT("Tephra"), TEXT("Brisk"),
+        TEXT("Oriel"), TEXT("Aster"), TEXT("Thorn"), TEXT("Sigil"), TEXT("Briar"), TEXT("Gale"), TEXT("Rune"), TEXT("Quill")
+    };
+    static_assert(UE_ARRAY_COUNT(BotNames)==FortPlayers);
+
+    void RetireBot(ARunner* Bot)
+    {
+        Bot->EndDuel();
+        auto* AI=Bot->GetController();
+        Bot->ID=INDEX_NONE;
+        Bot->Destroy();
+        if (IsValid(AI)) AI->Destroy();
+    }
+}
+
+int Relay::BotCount(int Arena, int Requested, int Humans)
+{
+    // A dedicated Fort can start without even a local host.
+    const int Free=FMath::Max(0,FortPlayers-Humans);
+    const int Limit=Arena==LostFort ? int(UE_ARRAY_COUNT(BotNames)) : BotLimit(Arena);
+    return FMath::Clamp(Requested,0,FMath::Min(Free,Limit));
+}
+
+Relay::FSeat Relay::FindSeat(const TArray<ARunner*>& Pilots, bool Elimination)
+{
+    bool Used[FortPlayers]={};
+    int Count[2]={}, Humans[2]={};
+    ARunner* Bots[2]={};
+    for (auto* P : Pilots)
+    {
+        if (P->Replica || P->ID<0) continue;
+        const int Team=P->Side;
+        ++Count[Team];
+        if (P->SpawnSlot>=0 && P->SpawnSlot<FortPlayers) Used[P->SpawnSlot]=true;
+        if (!P->Bot)
+        {
+            ++Humans[Team];
+            continue;
+        }
+        // In elimination, hand over a live fighter where possible. In deathmatch,
+        // prefer replacing someone already waiting to respawn.
+        auto* Current=Bots[Team];
+        if (!Current || (Elimination ? (P->HP>0 && Current->HP<=0) : (P->HP<=0 && Current->HP>0)))
+            Bots[Team]=P;
+    }
+    // Balance team sizes first. On a tie, spread human players across teams.
+    const int Side=Count[0]==Count[1] ? int(Humans[0]>Humans[1]) : int(Count[0]>Count[1]);
+    for (int i=Side;i<FortPlayers;i+=2)
+        if (!Used[i]) return {i,nullptr};
+    auto* Bot=Bots[Side] ? Bots[Side] : Bots[1-Side];
+    return Bot ? FSeat{Bot->SpawnSlot,Bot} : FSeat{};
+}
+
+APlayerController* ARelayMode::Login(UPlayer* NewPlayer, ENetRole InRemoteRole, const FString& Portal, const FString& Options,
+    const FUniqueNetIdRepl& UniqueId, FString& Error)
+{
+    // PreLogin may have completed before another connection took the last seat.
+    if (GetWorld()->GetNumPlayerControllers()>=FortPlayers)
+    {
+        Error=TEXT("Rift Relay match is full.");
+        return nullptr;
+    }
+    return Super::Login(NewPlayer,InRemoteRole,Portal,Options,UniqueId,Error);
+}
+
 void ARelayMode::HandleStartingNewPlayer_Implementation(APlayerController* Player)
 {
-    Super::HandleStartingNewPlayer_Implementation(Player);
-    auto* P = Cast<ARunner>(Player->GetPawn());
-    auto* S = GetGameState<ARelayState>();
-    if (!P || !S) return;
-    P->ID = NextID++;
-    P->Alias = FString::Printf(TEXT("Pilot %02d"), P->ID + 1);
-    int Balance = 0;
-    for (auto* Other : S->Roster()) if (Other != P) Balance += Other->Side == 0 ? 1 : -1;
-    P->Side = Balance > 0;
-    S->Respawn(P);
-    if (Survival(S->Rule) && S->Phase == Live && S->bContested)
+    auto* S=GetGameState<ARelayState>();
+    if (!S || bStartPlayersAsSpectators || MustSpectate(Player) || !PlayerCanRestart(Player)) return;
+    const auto Pilots=S->Roster();
+    const bool InRound=Survival(S->Rule) && S->Phase==Live && S->bContested;
+    const auto Seat=FindSeat(Pilots,InRound);
+    if (Seat.Slot==INDEX_NONE) return;
+    auto* Bot=Seat.Replace;
+    const FString Replaced=Bot ? Bot->Alias : TEXT("-");
+    const bool TakeOver=InRound && Bot && Bot->HP>0;
+    if (TakeOver)
     {
-        P->HP = 0;
+        // Keep the existing life, position, equipment and cooldowns. No free
+        // respawn, and the team doesn't lose a fighter because someone joined.
+        auto* AI=Bot->GetController();
+        Player->Possess(Bot);
+        if (Player->GetPawn()!=Bot) return;
+        if (IsValid(AI)) AI->Destroy();
+        Bot->Bot=false;
+        Bot->Tracked.Reset();
+        Bot->Route.Reset();
+        Bot->Firing=Bot->HeavyHeld=Bot->Hopping=false;
+        Bot->CancelShot();
+        Bot->StopJumping();
+        Bot->ConsumeMovementInputVector();
+        Bot->Kills=Bot->Falls=Bot->Wins=0;
+    }
+    else
+    {
+        Super::HandleStartingNewPlayer_Implementation(Player);
+    }
+    auto* P=Cast<ARunner>(Player->GetPawn());
+    if (!P) return;
+    if (Bot && !TakeOver)
+    {
+        for (auto* Other : S->Roster(true))
+            if (Other->Replica && Other->Original==Bot) Other->RemoveCopy();
+        RetireBot(Bot);
+    }
+    P->SpawnSlot=Seat.Slot;
+    P->Side=Seat.Slot%2;
+    P->ID=NextID++;
+    P->Alias=FString::Printf(TEXT("Pilot %02d"),Seat.Slot+1);
+    if (!TakeOver) S->Respawn(P);
+    if (InRound && !TakeOver)
+    {
+        P->HP=0;
         P->GetCharacterMovement()->DisableMovement();
         P->GetCapsuleComponent()->SetCollisionEnabled(ECollisionEnabled::NoCollision);
     }
-    UE_LOG(LogTemp, Display, TEXT("RR joined: %s (%d pilots)"), *P->Alias, S->Roster().Num());
+    P->ForceNetUpdate();
+    const auto Joined=S->Roster();
+    int BlueCount=0, BotTotal=0;
+    for (const auto* Member : Joined)
+    {
+        BlueCount+=Member->Side==0;
+        BotTotal+=Member->Bot;
+    }
+    UE_LOG(LogTemp,Display,TEXT("RR joined: %s (%d pilots) slot=%d side=%d replaced=%s takeover=%d hp=%d teams=%d/%d bots=%d"),
+        *P->Alias,Joined.Num(),P->SpawnSlot,P->Side,*Replaced,int(TakeOver),P->HP,BlueCount,Joined.Num()-BlueCount,BotTotal);
 }
 
 void ARelayMode::Logout(AController* Exiting)
@@ -116,38 +226,33 @@ void ARelayMode::BeginMatch(int RuleId, int Bots, int Target, int Minutes, int H
     {
         if (P->Bot)
         {
-            AController* C = P->GetController();
-            P->ID = -1;
-            P->Destroy();
-            if (C) C->Destroy();
+            RetireBot(P);
         }
         else Humans.Add(P);
     }
     NextID = 0;
     for (auto* P : Humans)
     {
-        P->ID = NextID++;
-        P->Side = P->ID % 2;
+        P->SpawnSlot=P->ID=NextID++;
+        P->Side=P->SpawnSlot%2;
+        P->Alias=FString::Printf(TEXT("Pilot %02d"),P->SpawnSlot+1);
         P->Kills = P->Falls = P->Wins = P->Charge = 0;
         if (P->IsLocallyControlled()) P->NextHero = Hero;
     }
-    const TCHAR* Names[] = { TEXT("Sable"), TEXT("Mica"), TEXT("Vela"), TEXT("Coda"), TEXT("Pico"), TEXT("Zola"), TEXT("Tephra"), TEXT("Brisk"), TEXT("Oriel"),
-        TEXT("Aster"), TEXT("Thorn"), TEXT("Sigil"), TEXT("Briar"), TEXT("Gale"), TEXT("Rune") };
-    static_assert(UE_ARRAY_COUNT(Names)==FortPlayers-1);
     // Shuffle one complete roster. Small games can roll any hero and five bots include all five.
     TArray<int,TInlineAllocator<HeroCount>> Picks;
     for (int i=0;i<HeroCount;++i) Picks.Add(i);
     for (int i=HeroCount-1;i>0;--i) Picks.Swap(i,FMath::RandRange(0,i));
-    const int Capacity=S->Arena==LostFort ? FMath::Max(0,FortPlayers-Humans.Num()) : BotLimit(S->Arena);
+    const int NumBots=BotCount(S->Arena,Bots,Humans.Num());
     const auto& SpawnPoints=Starts(S->Arena);
-    for (int i = 0; i < FMath::Clamp(Bots, 0, Capacity); ++i)
+    for (int i = 0; i < NumBots; ++i)
     {
         FActorSpawnParameters Params;
         Params.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
         auto* P = GetWorld()->SpawnActor<ARunner>(SpawnPoints[NextID % SpawnPoints.Num()], FRotator::ZeroRotator, Params);
-        P->ID = NextID++;
+        P->SpawnSlot=P->ID=NextID++;
         P->Bot = true;
-        P->Alias = Names[i];
+        P->Alias = BotNames[i];
         P->NextHero = Picks[i%HeroCount];
         P->Side = P->ID % 2;
         P->SpawnDefaultController();
@@ -217,9 +322,7 @@ void ARelayState::Respawn(ARunner* P)
 {
     const auto& SpawnPoints=Starts(Arena);
     const bool FortTeam=Arena==LostFort && Teams(Rule);
-    int Id=FMath::Max(0,P->ID);
-    if (FortTeam) Id=(Id/2)*2+P->Side;
-    FVector Start=SpawnPoints[Id%SpawnPoints.Num()];
+    FVector Start=SpawnPoints[FMath::Max(0,P->SpawnSlot)%SpawnPoints.Num()];
     if (Phase == Live)
     {
         double Best = -1;
