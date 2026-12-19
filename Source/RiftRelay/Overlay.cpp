@@ -978,10 +978,14 @@ void ARelayHUD::DrawHUD()
             {{-4320,-855,696},{0,-92,0},TEXT("RiftLock")},
             {{-200,3180,1296},{5,72,0},TEXT("RiftShield")},
             {{-4500,2530,1296},{5,-24,0},TEXT("RiftDrill")},
-            {{-4650,-590,1296},{5,147,0},TEXT("RiftControl")},
-            {{-420,2510,696},{4,-83,0},TEXT("RiftCore")},
+            {{-4940,-1270,1296},{6,103,0},TEXT("RiftControl")},
+            {{0,2670,696},{4,-90,0},TEXT("RiftCore")},
             {{-2450,-1450,96},{12,195,0},TEXT("RiftSteps")},
-            {{-4260,-2540,1296},{-9,38,0},TEXT("RiftView")}
+            {{-4230,-2540,1296},{-9,38,0},TEXT("RiftView")},
+            {{-1750,0,96},{33,-26,0},TEXT("CraterSky")},
+            {{-4780,-1020,696},{7,135,0},TEXT("CraterArm")},
+            {{-4870,2320,1296},{6,104,0},TEXT("CraterLanding")},
+            {{-1750,0,96},{33,-26,0},TEXT("CraterSkyLater")}
         };
         static int Frame=0;
         static double At=0;

@@ -55,14 +55,15 @@ void ARelayState::BuildRoutes()
             {
                 // Both corners of every ring, plus the centre of each hatch.
                 for (FVector Foot : {FVector(2450,820,0),FVector(2480,2610,0),FVector(4860,1150,0),
+                     FVector(5330,1840,0),FVector(4780,0,0),
                      FVector(4740,2860,0),FVector(1500,3375,0),FVector(3510,2300,0),
                      FVector(3750,3950,0),FVector(990,3320,0),FVector(4700,1150,600),
                      FVector(4975,1880,600),FVector(4710,3010,600),FVector(4600,3820,600),
                      FVector(2590,3340,600),FVector(1590,3250,600),FVector(800,3150,600),
                      FVector(4790,1090,1200),FVector(4975,1690,1200),FVector(4650,2540,1200),
-                     FVector(4590,3260,1200),FVector(5250,3730,1200),FVector(4320,3650,1200),
+                     FVector(4975,3020,1200),FVector(4590,3260,1200),FVector(5250,3730,1200),FVector(4320,3650,1200),
                      FVector(4100,3775,1200),FVector(3690,3640,1200),
-                     FVector(1880,3775,1200),FVector(970,3600,1200)})
+                     FVector(1880,3775,1200),FVector(970,3600,1200),FVector(560,2760,1200)})
                     Waypoints.Add({S*Foot.X,V*Foot.Y,Foot.Z});
             }
         }

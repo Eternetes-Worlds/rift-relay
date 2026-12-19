@@ -22,7 +22,7 @@ const TArray<FVector>& Relay::RiftStarts()
     static const TArray<FVector> P=[] {
         TArray<FVector> Result;
         for (auto Slot : {FVector(5070,-125,94),FVector(5210,1110,694),FVector(5270,-770,1294),
-                       FVector(4960,2840,94),FVector(5150,-3310,694),FVector(5070,3430,1294),
+                       FVector(4960,2840,94),FVector(5150,-3310,694),FVector(5480,3380,1294),
                        FVector(5010,-2820,94),FVector(5200,3210,694)})
             for (int I : {-1,1}) Result.Add({I*Slot.X,Slot.Y,Slot.Z});
         return Result;
@@ -80,18 +80,22 @@ bool Relay::RiftGround(FVector P)
 {
     const auto& Floor=Rings[FMath::Clamp(FMath::RoundToInt(P.Z/600.),0,2)];
     return FMath::Abs(P.X)>=Floor.X+65 || FMath::Abs(P.Y)>=Floor.Y+65 ||
+        (Floor.Z==1200 && FMath::Abs(P.X)<1775 && FMath::Abs(P.Y)>2165) ||
         (Floor.Z==0 && FMath::Abs(P.Y)<BridgeHalf-65);
 }
 
 namespace
 {
-    enum EPart { Deck, Wall, Gate, Vessel, Console, Case, Pier, Lip, Stair, Truss, Turbine, Mark1, Mark2, Mark3, Drill, Pipe, Crag, Cascade, Lake, Liner, Embers };
+    enum EPart { Deck, Wall, Gate, Vessel, Console, Case, Pier, Lip, Stair, Truss, Turbine, Mark1, Mark2, Mark3, Drill, Pipe, Crag, Cascade, Lake, Liner, Embers,
+        LabDeck, VaultDeck, LabWall, VaultWall, Baffle, Handler, Server, Separator, Ridge };
     const TCHAR* const Parts[]={
         TEXT("Deck"),TEXT("Wall"),TEXT("Gate"),TEXT("Vessel"),TEXT("Console"),
         TEXT("Case"),TEXT("Pier"),TEXT("Lip"),TEXT("Stair"),TEXT("Truss"),
         TEXT("Turbine"),TEXT("Mark1"),TEXT("Mark2"),TEXT("Mark3"),TEXT("Drill"),
-        TEXT("Pipe"),TEXT("Crag"),TEXT("Cascade"),TEXT("Lake"),TEXT("Liner"),TEXT("Embers") };
-    static_assert(UE_ARRAY_COUNT(Parts)==Embers+1);
+        TEXT("Pipe"),TEXT("Crag"),TEXT("Cascade"),TEXT("Lake"),TEXT("Liner"),TEXT("Embers"),
+        TEXT("LabDeck"),TEXT("VaultDeck"),TEXT("LabWall"),TEXT("VaultWall"),TEXT("Baffle"),
+        TEXT("Handler"),TEXT("Server"),TEXT("Separator"),TEXT("Ridge") };
+    static_assert(UE_ARRAY_COUNT(Parts)==Ridge+1);
 }
 
 void FRelayCourt::BuildRift()
@@ -138,7 +142,7 @@ void FRelayCourt::BuildRift()
         const int NY=FMath::Max(1,FMath::RoundToInt(D/1000));
         for (int I=0;I<NX;++I)
             for (int J=0;J<NY;++J)
-                Place(Deck,{X-W*.5+(I+.5)*W/NX,Y-D*.5+(J+.5)*D/NY,Z},0,{W/NX/1000,D/NY/1000,1});
+                Place(Z==600 ? LabDeck : Z==1200 ? VaultDeck : Deck,{X-W*.5+(I+.5)*W/NX,Y-D*.5+(J+.5)*D/NY,Z},0,{W/NX/1000,D/NY/1000,1});
     };
     auto Edge=[&](double X,double Y,double Length,double Yaw,double Z)
     {
@@ -148,6 +152,9 @@ void FRelayCourt::BuildRift()
     {
         FVector Hull=Type==Vessel ? FVector(226,226,522) : Type==Console ?
             FVector(166,349,273) : Type==Pier ? FVector(217,217,528) : FVector(312,385,224);
+        if (Type==Handler) Hull={234,394,404};
+        if (Type==Server) Hull={204,348,525};
+        if (Type==Separator) Hull={213,213,424};
         Place(Type,P,Yaw);
         Solid(P+FVector(0,0,Hull.Z*.5),Hull,FRotator(0,Yaw,0));
     };
@@ -161,12 +168,40 @@ void FRelayCourt::BuildRift()
         Solid(P+FVector(0,0,477),{142,Width,102},R);
     };
 
+    auto Cover=[&](double X,double Y,double Yaw,double Scale)
+    {
+        Place(Baffle,{X,Y,0},Yaw,{1,Scale,1});
+        Solid({X,Y,57},{110,318*Scale,114},FRotator(0,Yaw,0));
+    };
+    // Finish both sides of each interior wall. Local -X faces the atrium.
+    auto Divider=[&](FVector Center,double Yaw,double Width)
+    {
+        const auto Part=Center.Z==600 ? LabWall : VaultWall;
+        const FRotator R(0,Yaw,0);
+        const FVector Depth=R.Vector()*61.;
+        Place(Part,Center-Depth,Yaw,{.62,Width/1000.,1});
+        Place(Part,Center+Depth,Yaw+180.,{.62,Width/1000.,1});
+        Solid(Center+FVector(0,0,264),{162,Width,528},R);
+    };
+    auto Window=[&](FVector Base,double Yaw,double Width)
+    {
+        for (int I : {0,1})
+        {
+            const double Height=I ? 252 : 112;
+            const auto C=Base+FVector(0,0,I ? 528-Height*.5 : Height*.5);
+            Place(Truss,C,Yaw,{1,Width/1000.,Height/195});
+            Solid(C,{120,Width,Height},FRotator(0,Yaw,0));
+            Add(C,{36,Width,Height*.84},0x192331,false,FRotator(0,Yaw,0));
+        }
+    };
+
     for (const auto& Tier : Rings)
         for (int S : {-1,1})
         {
             Floor(S*(XMax+Tier.X)/2,0,XMax-Tier.X,YMax*2,Tier.Z);
             Floor(0,S*(YMax+Tier.Y)/2,Tier.X*2,YMax-Tier.Y,Tier.Z);
-            Edge(0,S*Tier.Y,2*Tier.X,90,Tier.Z);
+            if (Tier.Z!=1200) Edge(0,S*Tier.Y,2*Tier.X,90,Tier.Z);
+            else for (int I : {-1,1}) Edge(I*2970.,S*Tier.Y,2260,90,Tier.Z);
             if (Tier.Z>0)
                 Edge(S*Tier.X,0,2*Tier.Y,0,Tier.Z);
             else for (int V : {-1,1})
@@ -193,10 +228,11 @@ void FRelayCourt::BuildRift()
         for (int L=0;L<3;++L)
         {
             const double Z=L*600.;
+            const auto Panel=L==0 ? Wall : L==1 ? LabWall : VaultWall;
             for (int J=-4;J<=4;++J)
-                Place(Wall,{S*XMax,J*980.,Z},Face,{1,.98,1});
+                Place(Panel,{S*XMax,J*980.,Z},Face,{1,.98,1});
             for (int J=-5;J<=5;++J)
-                Place(Wall,{J*1064.,S*YMax,Z},90*S,{1,1.064,1});
+                Place(Panel,{J*1064.,S*YMax,Z},90*S,{1,1.064,1});
             const auto Sign=L==0 ? Mark1 : (L==1 ? Mark2 : Mark3);
             Place(Sign,{S*5750.,0,Z+253},Face,{1,1.9,1.7});
             if (L==1 || (L==0 && S>0) || (L==2 && S<0))
@@ -224,22 +260,30 @@ void FRelayCourt::BuildRift()
         Firelight({0,S*3780.,1522},S>0 ? 0x49b8ff : 0xff682f,130,1140);
         Floor(0,S*3775.,8200,1250,1800);
         Floor(S*4975.,0,1750,8800,1800);
-        // Enclose the Nova rooms. Keep a single firing slit over the bridge.
-        Place(Truss,{S*4110.,0,1344},0,{1,.76,1.5});
-        Place(Truss,{S*4110.,0,1667},0,{1,.76,.64});
-        Solid({S*4110.,0,1344},{116,760,288});
-        Solid({S*4110.,0,1667},{116,760,122});
+        // Extend operations over the lab to roof the second floor.
+        Floor(0,S*2625.,3680,1050,1200);
+        Floor(0,S*2625.,3680,1050,1800);
+        Edge(0,S*2100.,3680,90,1200);
+        Window({0,S*2160.,1200},90*S,800);
+        Window({0,S*2160.,600},90*S,1000);
+        Divider({S*4160.,0,600},Face,1420);
+        Divider({S*4160.,0,1200},Face,760);
+        Prop(Server,{S*4340.,0,1200},Face+180);
+        Place(Mark2,{S*4020.,0,875},Face,{1,1.56,1.45});
+        Cover(S*1190.,S*231.,0,.73);
+        Firelight({0,S*2570.,1540},S>0 ? 0x2ec9ff : 0xff6a2f,74,910);
         Firelight({S*4710.,0,1570},0x9fe0ff,99,1020);
         // Low observation windows. Each sill doubles as cover.
         for (int V : {-1,1})
         {
             const double X=S*4975.;
             Lock({X,V*1690.,1200},90,1750);
-            // The openings above each stair are 9 m across. A second hatch
-            // separates its landing from the long side gallery.
-            for (double Y : {812.5,1677.5})
-                Place(Wall,{S*4100.,V*Y,1200},Face,{1,.865,1});
-            Solid({S*4160.,V*1245.,1464},{155,1730,528});
+            // The hatches shield each landing from both long sight lines.
+            Lock({S*4100.,V*2560.,1200},0,1050);
+            Lock({S*4975.,V*3020.,1200},90,1750);
+            Lock({S*4100.,V*1150.,600},0,870);
+            Divider({S*4160.,V*1840.,600},Face,520);
+            Divider({S*4160.,V*1245.,1200},Face,1730);
             Place(Mark3,{S*4020.,V*1060.,1450},Face,{1,1.4,1.4});
             Place(Pipe,{S*3990.,V*1245.,1640},Face,{.45,1.73,.45});
             Lock({S*4100.,V*3775.,1200},0,1250);
@@ -248,37 +292,41 @@ void FRelayCourt::BuildRift()
             Lock({S*1470.,V*3375.,0},0,2050);
             Lock({S*1600.,V*3250.,600},0,2300);
             Lock({S*1870.,V*3775.,1200},0,1250);
+            Cover(S*3210.,V*1825.,0,1.);
+            Cover(S*2080.,V*3600.,0,1.08);
+            Cover(S*4870.,V*1810.,90,1.12);
             // Outer column supports and vertical coolant vessels.
             Prop(Pier,{S*4230.,V*1860.,0});
             Prop(Pier,{S*4250.,V*3280.,0});
             Prop(Pier,{S*4250.,V*3230.,600});
-            Prop(Vessel,{S*5540.,V*1350.,0});
+            Prop(Separator,{S*5540.,V*1350.,0},Face);
             Prop(Vessel,{S*5420.,V*3800.,600});
-            Prop(Vessel,{S*5490.,V*1060.,1200});
+            Prop(Server,{S*5650.,V*1260.,1200},Face);
             Prop(Vessel,{S*1040.,V*4030.,600});
             Prop(Vessel,{S*1080.,V*4070.,1200});
 
             Prop(Console,{S*716.,V*4040.,0},V*90.);
-            Prop(Console,{S*5470.,V*530.,600},Face);
+            Prop(Handler,{S*5510.,V*516.,600},Face);
             Prop(Console,{S*5440.,V*490.,1200},Face);
             Prop(Console,{S*2540.,V*4030.,1200},V*90.);
             Prop(Case,{S*3990.,V*550.,0},90);
             Prop(Case,{S*3550.,V*3390.,0});
             Prop(Case,{S*770.,V*2530.,0},90);
-            Prop(Case,{S*845.,V*2330.,600},90);
+            Prop(Handler,{S*1030.,V*2365.,600},-V*90.);
             Prop(Case,{S*3350.,V*3650.,600},90);
             Prop(Case,{S*4710.,V*3700.,1200},90);
 
-            // Windows across the upper lab and two recessed side access doors.
-            const double Y=V*3160.;
-            Place(Wall,{S*1120.,Y,1200},-V*90.,{.72,1.44,.999});
-            Solid({S*1120.,Y-V*36.,1464},{1440,109,528});
-            Place(Mark3,{S*1120.,Y-V*114.,1450},V*90.,{1,1.5,1.4});
-            Place(Pipe,{S*1120.,Y-V*165.,1626},V*90.,{.54,1.45,.54});
-            Place(Truss,{S*2930.,V*3160.,1642},90,{1,2.1,.89});
-            Solid({S*2930.,V*3160.,1642},{2100,107,166});
-            Place(Truss,{S*2930.,V*3160.,1251},90,{1,2.1,.54});
-            Solid({S*2930.,V*3160.,1251},{2100,109,102});
+            // A narrow window per gallery bay. Keep the stair approaches clear.
+            Divider({S*1040.,V*2160.,600},V*90.,1080);
+            Window({S*2210.,V*2160.,600},90*V,1050);
+            Divider({S*1120.,V*2160.,1200},90*V,1440);
+            Divider({S*1770.,V*2625.,1200},Face,1050);
+            Place(Mark3,{S*1120.,V*2020.,1450},V*90.,{1,1.5,1.4});
+            Place(Pipe,{S*1120.,V*1985.,1626},V*90.,{.54,1.45,.54});
+            Place(Mark2,{S*1050.,V*2020.,858},V*90.,{1,1.25,1.2});
+            Divider({S*2200.,V*3210.,1200},90*V,640);
+            Divider({S*3650.,V*3210.,1200},90*V,640);
+            Window({S*2925.,V*3210.,1200},90*V,810);
             Prop(Pier,{S*4000.,V*3210.,1200});
             Firelight({S*2990.,V*3870.,1565},0xbfeeff,90,929);
             Firelight({S*2800.,V*2790.,439},0xff6420,104,998);
@@ -396,13 +444,14 @@ void FRelayCourt::BuildRift()
         const FVector Axis=R.Vector();
         const double D=FMath::Min(7300./FMath::Max(.01,FMath::Abs(Axis.X)),
             5920./FMath::Max(.01,FMath::Abs(Axis.Y)));
-        Place(Crag,Axis*D,Angle,{1.,1.16,Rim.FRandRange(.99,1.68)});
-        Place(Crag,Axis*(D+2350),Angle+7,{1.26,1.58,Rim.FRandRange(1.43,2.19)});
-        if (I%3==1)
+        const bool Flow=I%3==1 || I==0 || I==16;
+        const FVector Size(1.,Rim.FRandRange(1.02,1.31),Rim.FRandRange(.82,1.23));
+        Place(Flow ? Crag : Ridge,Axis*D,Angle,Size);
+        Place(Ridge,Axis*(D+2170),Angle+7,{1.44,1.59,Rim.FRandRange(1.11,1.68)});
+        if (Flow)
         {
-            const FVector LipAt=Axis*(D-825);
-            Place(Cascade,LipAt,Angle,{1.,Rim.FRandRange(.6,1.4),Rim.FRandRange(.94,1.23)});
-            Firelight(LipAt+FVector(0,0,2460),0xff3610,1340,2280);
+            Place(Cascade,Axis*D,Angle,Size);
+            Firelight(Axis*(D-860)+FVector(0,0,2560),0xff3610,2300,2100);
         }
     }
     Add({0,0,0},{10000,10000,10000},0x542019,false,FRotator::ZeroRotator,4,true);

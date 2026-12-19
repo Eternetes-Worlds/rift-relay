@@ -146,7 +146,7 @@ namespace Relay
     bool RiftGround(FVector P);
     inline const TCHAR* ArenaName(int Index)
     {
-        const TCHAR* Names[] = { TEXT("Храм Сета"), TEXT("Акведук"), TEXT("Палата приливов"), TEXT("Разлом"), TEXT("Бастион"), TEXT("Затерянный Форт") };
+        const TCHAR* Names[] = { TEXT("Храм Сета"), TEXT("Акведук"), TEXT("Палата приливов"), TEXT("Кратер"), TEXT("Бастион"), TEXT("Затерянный Форт") };
         static_assert(UE_ARRAY_COUNT(Names)==ArenaCount);
         return Names[FMath::Clamp(Index,0,ArenaCount-1)];
     }

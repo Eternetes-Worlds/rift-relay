@@ -682,8 +682,36 @@ void ARelayState::TestTick()
                         FQuat::Identity,Walls,Body),TEXT("Rift stair headroom"));
                 }
                 for (auto P : Starts(Arena))
-                    Expect(!GetWorld()->SweepTestByObjectType(P,P-P.GetSafeNormal2D()*950.,FQuat::Identity,Walls,Body) &&
-                        GetWorld()->LineTraceTestByObjectType(P,P-FVector(0,0,120),Walls),TEXT("Rift safe spawn and exit"));
+                {
+                    const bool Safe=!GetWorld()->SweepTestByObjectType(P,P-P.GetSafeNormal2D()*950.,FQuat::Identity,Walls,Body) &&
+                        GetWorld()->LineTraceTestByObjectType(P,P-FVector(0,0,120),Walls);
+                    if (!Safe) UE_LOG(LogTemp,Warning,TEXT("RR RIFT blocked start %s"),*P.ToString());
+                    Expect(Safe,TEXT("Rift safe spawn and exit"));
+                }
+                auto Blocked=[&](FVector P,FVector Direction)
+                {
+                    return GetWorld()->LineTraceTestByObjectType(P-Direction,P+Direction,Walls);
+                };
+                for (int I : {-1,1})
+                {
+                    // Crouching behind a baffle protects the player. A standing
+                    // shot through the same spot clears its top.
+                    auto CheckCover=[&](FVector P,FVector Direction)
+                    {
+                        Expect(Blocked(P+FVector(0,0,94),Direction) &&
+                            !Blocked(P+FVector(0,0,155),Direction),TEXT("Crater partial cover"));
+                    };
+                    CheckCover({1190.*I,231.*I,0},{145,0,0});
+                    for (int V : {-1,1})
+                    {
+                        CheckCover({3210.*I,1825.*V,0},{145,0,0});
+                        CheckCover({2080.*I,3600.*V,0},{145,0,0});
+                        CheckCover({4870.*I,1810.*V,0},{0,145,0});
+                        for (double H : {600.,1200.})
+                            Expect(Blocked({I*940.,V*2160.,H+150},{0,155,0}) &&
+                                !Blocked({0,V*2160.,H+150},{0,155,0}),TEXT("Crater observation window"));
+                    }
+                }
                 for (int I : {-1,1})
                 {
                     const FVector Gap(0,I*1370.,0);
