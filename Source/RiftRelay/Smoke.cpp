@@ -3,6 +3,7 @@
 #include "InputKeyEventArgs.h"
 #include "Competitive.h"
 #include "Components/CapsuleComponent.h"
+#include "Components/BoxComponent.h"
 #include "Components/StaticMeshComponent.h"
 #include "Camera/CameraComponent.h"
 #include "Engine/World.h"
@@ -1564,6 +1565,119 @@ void ARelayState::TestTick()
                 Expect(!A->HP && !A->ReturnAt,TEXT("survival blocks manual return"));
                 Respawn(A);
             }
+            if (Failed) return;
+            GM->BeginMatch(DM,3,50,5,0);
+            SetPhase(Live,300);
+            BackAt.Init(Now()+60,Items(Arena).Num());
+            TurnIndex=0;
+            TestTime=Now()+.16f;
+            break;
+        }
+        // A separate frame for takeoff, then a short click while space is still down.
+        case 105:
+        {
+            Respawn(A);
+            const int Tools[]={Orb,Fan,Orb,Fan,Eagle,Pulse,Blade,Orb,Fan,Orb,Orb,Orb,Fan,Pulse};
+            const int Tool=Tools[TurnIndex];
+            A->Rounds[Tool]=Magazine[Tool].Size;
+            A->Equip(Tool);
+            A->ShotAt=-10;
+            PC->SetControlRotation(FRotator(-90,0,0));
+            TestTime=Now()+.14f;
+            break;
+        }
+        case 106:
+            if (TurnIndex==7 || TurnIndex==8) A->FireAt=Now()+.26f;
+            Key(EKeys::SpaceBar,true);
+            TestTime=Now()+(TurnIndex<2 ? .001f : TurnIndex<4 ? .11f : .042f);
+            break;
+        case 107:
+            if (A->GetVelocity().Z<=0 && Now()<TestTime+.12f) { TestStep=107; break; }
+            Expect(A->GetVelocity().Z>0,TEXT("holding space lifts before click"));
+            Expect(A->ShotAt<0,TEXT("space alone does not fire"));
+            // Drop the viewport event, send both routes or lose the release edge.
+            if (TurnIndex>=9)
+            {
+                PC->NativePressed=true;
+                PC->NativeReleased=TurnIndex!=11;
+            }
+            if (TurnIndex<9 || TurnIndex==10 || TurnIndex==13)
+            {
+                PC->InputKey(FInputKeyEventArgs::CreateSimulated(EKeys::LeftMouseButton,
+                    TurnIndex==3 ? IE_DoubleClick : IE_Pressed,1.f));
+                if (TurnIndex!=13) Key(EKeys::LeftMouseButton,false);
+            }
+            TestTime=Now()+.075f;
+            break;
+        case 108:
+            Key(EKeys::SpaceBar,false);
+            TestTime=Now()+.33f;
+            break;
+        case 109:
+        {
+            const int Tool=A->Kit;
+            UE_LOG(LogTemp,Display,TEXT("RR STAGGER trial=%d tool=%d z=%.1f ammo=%d shot=%.2f"),TurnIndex,Tool,A->GetActorLocation().Z,A->Rounds[Tool],A->ShotAt);
+            Expect(A->ShotKit==Tool && A->ShotAt>0 && (Tool==Blade || A->Rounds[Tool]==Magazine[Tool].Size-1),
+                TEXT("space then short click fires exactly once"));
+            Expect(!A->Firing && A->QueuedUntil<0 && (Tool!=Orb || A->GetVelocity().Z>450),
+                TEXT("staggered click clears and Nova boosts"));
+            if (Failed) return;
+            if (++TurnIndex<14) { TestStep=105; break; }
+            // No aiming at a single pixel. Keep walls, rear targets, teammates
+            // and the second enemy in a crowded melee safe from the same cut.
+            Respawn(A);
+            A->SetActorLocation({-2230,0,94});
+            A->Equip(Blade);
+            PC->SetControlRotation(FRotator::ZeroRotator);
+            B->ProtectedUntil=C->ProtectedUntil=0;
+            B->Armor=C->Armor=0;
+            B->SetActorRotation(FRotator(0,180,0));
+            auto Cut=[&](FVector Offset, bool Heavy=false)
+            {
+                B->HP=300;
+                B->SetActorLocation(A->GetActorLocation()+Offset);
+                A->Shoot(Heavy);
+                return 300-B->HP;
+            };
+            Expect(Cut({65,85,0})==34 && Cut({65,85,0},true)==0 && Cut({88,-76,0},true)==80,
+                TEXT("wide close cut and narrower thrust to either side"));
+            Expect(Cut({-90,10,0})==0 && Cut({115,180,0})==0,TEXT("no reverse or wide distant blade hit"));
+            Expect(Cut({140,0,-36})==34,TEXT("blade reaches lowered target"));
+            Rule=TDM;
+            B->Side=A->Side;
+            Expect(Cut({110,0,0})==0,TEXT("blade skips ally"));
+            Rule=DM;
+            auto* Wall=NewObject<UBoxComponent>(this);
+            Wall->SetBoxExtent({4,95,120});
+            Wall->SetWorldLocation(A->GetActorLocation()+FVector(65,0,0));
+            Wall->SetCollisionEnabled(ECollisionEnabled::QueryOnly);
+            Wall->SetCollisionResponseToAllChannels(ECR_Block);
+            Wall->RegisterComponent();
+            Expect(Cut({160,0,0})==0,TEXT("blade blocked by cover"));
+            Wall->DestroyComponent();
+            Expect(Cut({330,0,0})==0 && A->SwingUntil>Now(),TEXT("blade arc remains active briefly"));
+            B->SetActorLocation(A->GetActorLocation()+FVector(115,0,0));
+            C->SetActorLocation(A->GetActorLocation()+FVector(80,90,0));
+            C->HP=300;
+            A->ResolveSwing(Now()+.03f);
+            A->ResolveSwing(Now()+.04f);
+            Expect(B->HP==266 && C->HP==300 && A->SwingUntil<0,TEXT("single centered hit during moving cut"));
+            C->SetActorLocation(A->GetActorLocation()+FVector(400,200,0));
+            Cut({330,0,0});
+            B->SetActorLocation(A->GetActorLocation()+FVector(100,0,0));
+            A->ResolveSwing(Now()+.09f);
+            Expect(B->HP==300,TEXT("no blade hit after swing ends"));
+            A->Equip(Eagle);
+            Expect(A->SwingUntil<0,TEXT("weapon switch cancels blade"));
+            PC->NativePressed=PC->NativeReleased=true;
+            PC->FlushPressedKeys();
+            Expect(!PC->NativePressed && !PC->NativeReleased,TEXT("focus loss clears native mouse edges"));
+            PC->ThirdPerson=true;
+            FMinimalViewInfo Camera;
+            A->CalcCamera(.016f,Camera);
+            const auto Behind=Camera.Location-A->GetActorLocation();
+            Expect(Behind.X<-280. && FMath::Abs(Behind.Y)<1 && Behind.Z>100 && FMath::Abs(Camera.Rotation.Yaw)<.01,
+                TEXT("chase camera directly behind player"));
             if (Failed) return;
             UE_LOG(LogTemp, Display, TEXT("RR TEST COMPLETE"));
             bTest = false;

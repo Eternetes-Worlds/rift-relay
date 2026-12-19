@@ -7,6 +7,8 @@
         { "Name": "RiftRelay", "Type": "Runtime", "LoadingPhase": "Default" }
     ],
     "Plugins": [
+        { "Name": "OnlineSubsystemSteam", "Enabled": true },
+        { "Name": "SteamSockets", "Enabled": true },
         { "Name": "UdpMessaging", "Enabled": false },
         { "Name": "TcpMessaging", "Enabled": false },
         { "Name": "LiveLink", "Enabled": false },

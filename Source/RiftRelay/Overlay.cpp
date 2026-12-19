@@ -1,4 +1,5 @@
 #include "Relay.h"
+#include "RelaySteam.h"
 #include "ChampionBody.h"
 #include "Components/SceneCaptureComponent2D.h"
 #include "Components/StaticMeshComponent.h"
@@ -218,8 +219,40 @@ void ARelayHUD::MenuPanel(ARelayPC* PC)
         DrawTexture(Logo,X*ScaleUI,Y*ScaleUI,480*ScaleUI,150*ScaleUI,0,.222f,1,.556f);
     else Label(TEXT("RIFT  /  RELAY"),X+26,Y+32,54,White);
     Box(X,Y+148,480,1,Fade(Ice,.45f));
-    Label(TEXT("V E R S U S    /    16"),X+16,Y+153,16,Ice);
-    Label(PC->GetNetMode()==NM_Standalone ? TEXT("ЛОКАЛЬНЫЙ МАТЧ") : PC->HasAuthority()?TEXT("LAN    /    СЕРВЕР"):TEXT("LAN    /    ИГРОК"),X+463,Y+153,15,Pale,1);
+    Label(TEXT("V E R S U S    /    18"),X+16,Y+153,16,Ice);
+    auto* Steam=URelaySteam::Find(GetWorld());
+    Label(Steam ? TEXT("STEAM    /    ЗАКРЫТЫЙ МАТЧ") : PC->GetNetMode()==NM_Standalone ? TEXT("ЛОКАЛЬНЫЙ МАТЧ") : PC->HasAuthority()?TEXT("LAN    /    СЕРВЕР"):TEXT("LAN    /    ИГРОК"),X+463,Y+153,15,Pale,1);
+    if (Steam && Steam->Picking)
+    {
+        StageHero=INDEX_NONE;
+        const int Page=URelaySteam::PageSize, Count=Steam->Friends.Num();
+        const int First=Steam->Selected/Page*Page;
+        Label(TEXT("ДРУЗЬЯ STEAM"),X+14,Y+187,23,White);
+        Label(FString::Printf(TEXT("%d / %d"),Count ? First/Page+1 : 0,(Count+Page-1)/Page),X+461,Y+191,18,Ice,1);
+        if (!Count) Label(TEXT("Список друзей пуст или недоступен"),X+240,Y+329,19,Pale,.5f);
+        for (int i=First;i<FMath::Min(Count,First+Page);++i)
+        {
+            const auto& Friend=Steam->Friends[i];
+            const float Top=Y+234+(i-First)*51;
+            const bool Chosen=Steam->Selected==i;
+            Box(X,Top,480,48,Chosen ? Ink(0x154a4b) : PC->Hover==i ? Ink(0x25383d) : Steel);
+            if (Chosen) Box(X,Top,4,48,Ice);
+            Label(Friend.Name.Len()>18 ? Friend.Name.Left(17)+TEXT("…") : Friend.Name,X+16,Top+11,19,White);
+            Label(Friend.Priority==2 ? TEXT("В игре") : Friend.Priority ? TEXT("В сети") : TEXT("Не в сети"),
+                X+460,Top+13,16,Friend.Priority ? Ice : Pale,1);
+        }
+        for (int i=0;i<2;++i)
+        {
+            Box(X+i*244,Y+548,236,49,Steel);
+            Label(i ? TEXT("Далее    >") : TEXT("<    Назад"),X+118+i*244,Y+560,18,Pale,.5f);
+        }
+        const bool ChosenFriend=Steam->Friends.IsValidIndex(Steam->Selected);
+        Box(X,Y+608,480,56,ChosenFriend ? Ice : Steel);
+        Label(ChosenFriend ? TEXT("ОТПРАВИТЬ ПРИГЛАШЕНИЕ") : TEXT("ВЫБЕРИТЕ ДРУГА"),X+240,Y+622,22,ChosenFriend ? Carbon : Muted,.5f);
+        Box(X,Y+675,480,56,Steel);
+        Label(TEXT("ESC    /    ВЕРНУТЬСЯ"),X+240,Y+691,18,Pale,.5f);
+        return;
+    }
     const bool Full=GetWorld()->GetGameViewport() && GetWorld()->GetGameViewport()->IsFullScreenViewport();
     const FString Captions[]={TEXT("Режим"),TEXT("Арена"),TEXT("Герой"),TEXT("Боты"),TEXT("Сложность"),Survival(PC->Rule)?TEXT("Побед до конца"):TEXT("Фраги до победы"),
         TEXT("Время"),TEXT("Чувствительность"),TEXT("Экран")};
@@ -248,7 +281,12 @@ void ARelayHUD::MenuPanel(ARelayPC* PC)
     Label(PC->bSetup?TEXT("ПРОДОЛЖИТЬ"):TEXT("W S    /    A D"),X+117,Y+648,19,PC->bSetup?Ice:Pale,.5f);
     Box(X+243,Y+634,237,50,PC->Hover==QuitButton?Ink(0x873727):Steel);
     Label(PC->ConfirmExit?TEXT("ТОЧНО ВЫЙТИ?"):TEXT("ВЫЙТИ ИЗ ИГРЫ"),X+361,Y+648,19,White,.5f);
-    Label(TEXT("F1 Меню    H Камера    G Герой    R Перезарядка    Ctrl Присед"),X+240,Y+702,16,Pale,.5f);
+    if (Steam)
+    {
+        Box(X,Y+692,480,43,PC->Hover==QuitButton+1 ? Ink(0x154a4b) : Steel);
+        Label(Steam->Status(),X+240,Y+702,17,Ice,.5f);
+    }
+    else Label(TEXT("F1 Меню    H Камера    G Герой    R Перезарядка    Ctrl Присед"),X+240,Y+702,16,Pale,.5f);
 
     const TCHAR* Routes[]={TEXT("Сердце и щит     +100    /    60 с"),TEXT("Виадуки над нижними проходами"),
         TEXT("Колоннады и высокие балконы"),TEXT("Узкие мосты над пропастью"),TEXT("Два форта и обходные пандусы"),

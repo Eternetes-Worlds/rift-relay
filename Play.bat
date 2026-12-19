@@ -12,9 +12,10 @@ if not exist "%EDITOR%" (
 )
 if not exist "%~dp0Binaries\Win64\UnrealEditor-RiftRelay.dll" goto build
 if /I "%~1"=="build" goto build
+if /I "%~1"=="steam" goto build
 goto run
 :build
-call "%UE59_ROOT%\Engine\Build\BatchFiles\Build.bat" RiftRelayEditor Win64 Development "-Project=%PROJECT%" -WaitMutex -NoHotReload
+call "%UE59_ROOT%\Engine\Build\BatchFiles\Build.bat" RiftRelayEditor Win64 Development "-Project=%PROJECT%" -WaitMutex -NoHotReload -NoHotReloadFromIDE
 if errorlevel 1 (
     echo Build failed. See the UnrealBuildTool log.
     pause
@@ -23,6 +24,8 @@ if errorlevel 1 (
 if /I "%~1"=="build" exit /b 0
 :run
 set "MAP=/Engine/Maps/Entry"
+set "NETWORK=-NoSteam"
+if /I "%~1"=="steam" set "NETWORK=-CustomConfig=SteamTest -RRSteam"
 set "DISPLAY_MODE=-fullscreen"
 if /I "%~1"=="host" set "DISPLAY_MODE=-windowed -ResX=1280 -ResY=720"
 if /I "%~1"=="join" set "DISPLAY_MODE=-windowed -ResX=1280 -ResY=720"
@@ -30,7 +33,7 @@ if /I "%~1"=="host" set "MAP=/Engine/Maps/Entry?listen"
 if /I "%~1"=="test" goto test
 if /I "%~1"=="join" goto join
 :start
-start "Rift Relay" "%EDITOR%" "%PROJECT%" %MAP% -game -NoLiveCoding -ini:EditorPerProjectUserSettings:[/Script/ModelContextProtocol.ModelContextProtocolSettings]:bAutoStartServer=False -NoSplash %DISPLAY_MODE% -dx11
+start "Rift Relay" "%EDITOR%" "%PROJECT%" %MAP% -game -NoLiveCoding -ini:EditorPerProjectUserSettings:[/Script/ModelContextProtocol.ModelContextProtocolSettings]:bAutoStartServer=False -NoSplash %DISPLAY_MODE% %NETWORK% -dx11
 exit /b 0
 :join
 set "MAP="

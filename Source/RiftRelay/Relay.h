@@ -165,6 +165,7 @@ class ARelayMode : public AGameModeBase
     GENERATED_BODY()
 public:
     ARelayMode();
+    virtual void PreLogin(const FString& Options, const FString& Address, const FUniqueNetIdRepl& UniqueId, FString& Error) override;
     virtual void InitGameState() override;
     virtual void StartPlay() override;
     virtual AActor* ChoosePlayerStart_Implementation(AController* Player) override;
@@ -263,6 +264,11 @@ public:
     virtual void BeginPlay() override;
     virtual void UpdateRotation(float DeltaTime) override;
     virtual bool InputKey(const FInputKeyEventArgs& Params) override;
+    virtual void EndPlay(const EEndPlayReason::Type Reason) override;
+    void AttachMouse();
+    TSharedPtr<class FRelayMouse> Mouse;
+    bool PrimaryPressed=false, PrimaryHeld=false, PrimaryReleased=false;
+    bool NativePressed=false, NativeReleased=false;
     virtual void FlushPressedKeys() override;
     virtual bool ShouldFlushKeysWhenViewportFocusChanges() const override { return true; }
     void MouseMode();
@@ -439,6 +445,10 @@ public:
     void Pop(FVector Center, ARunner* DirectHit=nullptr, bool JumpShot=false, bool HeadHit=false, bool UltimateShot=false);
     UFUNCTION(NetMulticast, Unreliable) void SurfaceHit(FVector_NetQuantize10 Point, FVector_NetQuantizeNormal Normal, bool Blast);
     FRandomStream ShotRandom;
+    void ResolveSwing(float Clock);
+    FRotator SwingView=FRotator::ZeroRotator;
+    float SwingUntil=-1;
+    bool SwingHeavy=false, SwingBoost=false, SwingDouble=false;
     void Shoot(bool Heavy=false);
     void Think(float Dt);
     void Pickup();
@@ -464,7 +474,7 @@ public:
     bool Firing = false, HeavyHeld = false, Hopping = false;
     float QueuedUntil=-1, WaitForLiftUntil=-1;
     bool QueuedHeavy=false;
-    void CancelShot() { QueuedUntil=WaitForLiftUntil=-1; QueuedHeavy=false; }
+    void CancelShot() { SwingUntil=QueuedUntil=WaitForLiftUntil=-1; QueuedHeavy=false; }
     float JumpBufferedUntil = -1;
     float FireAt = 0, PadAt = 0, ThinkAt = 0, MoveAt = 0, JumpAt = 0;
     FVector Goal = FVector::ZeroVector;

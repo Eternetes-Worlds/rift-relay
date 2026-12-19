@@ -1,4 +1,5 @@
 #include "Relay.h"
+#include "RelaySteam.h"
 #include "AIController.h"
 #include "Components/AudioComponent.h"
 #include "Kismet/GameplayStatics.h"
@@ -20,7 +21,7 @@ using namespace Relay;
 void ARelayPC::BeginPlay()
 {
     Super::BeginPlay();
-    if (IsLocalController()) MouseMode();
+    if (IsLocalController()) { MouseMode(); AttachMouse(); }
 }
 
 bool ARelayPC::Menu() const
@@ -31,10 +32,20 @@ bool ARelayPC::Menu() const
 
 bool ARelayPC::InputKey(const FInputKeyEventArgs& Args)
 {
+    if (Args.Key==EKeys::F2 || Args.Key==EKeys::F3)
+    {
+        if (Args.Event==IE_Pressed && Menu() && HasAuthority())
+            if (auto* Steam=URelaySteam::Find(GetWorld())) Steam->Invite(Args.Key==EKeys::F3);
+        return true;
+    }
     // Do not forward the menu key to the development console.
     if (Args.Key == EKeys::F1 || Args.Key == EKeys::Escape)
     {
-        if (Args.Event == IE_Pressed) MenuRequested = true;
+        if (Args.Event == IE_Pressed)
+        {
+            if (auto* Steam=URelaySteam::Find(GetWorld()); Steam && Steam->Picking) Steam->Picking=false;
+            else MenuRequested = true;
+        }
         return true;
     }
     // Slate caches the cursor at each button event. Sampling the down position
@@ -55,12 +66,29 @@ bool ARelayPC::InputKey(const FInputKeyEventArgs& Args)
     }
     if (Args.Event==IE_Pressed && (Args.Key==EKeys::A || Args.Key==EKeys::D))
         LastStrafe=Args.Key==EKeys::A ? -1 : 1;
+    // Keep a short click even when both mouse edges arrive between two player ticks.
+    // Return handled to the viewport. The menu still uses normal Slate mouse input.
+    if (Args.Key==EKeys::LeftMouseButton && !bShowMouseCursor && !Menu())
+    {
+#if !UE_BUILD_SHIPPING
+        // Exercise the real Windows path with the viewport event deliberately lost.
+        static const bool DropClick=FParse::Param(FCommandLine::Get(),TEXT("RRMouseCheck")) &&
+            FParse::Param(FCommandLine::Get(),TEXT("RRDropClick"));
+        if (DropClick && GetNetMode()==NM_Standalone) return true;
+#endif
+        if (Args.Event==IE_Pressed || Args.Event==IE_DoubleClick) PrimaryPressed=PrimaryHeld=true;
+        if (Args.Event==IE_Released) { PrimaryReleased=true; PrimaryHeld=false; }
+        Super::InputKey(Args);
+        return true;
+    }
     return Super::InputKey(Args);
 }
 
 void ARelayPC::FlushPressedKeys()
 {
     Super::FlushPressedKeys();
+    PrimaryPressed=PrimaryHeld=PrimaryReleased=false;
+    NativePressed=NativeReleased=false;
     Spinning=false;
     LastStrafe=0;
     if (auto* P = Cast<ARunner>(GetPawn()))
@@ -151,6 +179,32 @@ void ARelayPC::MenuInput()
     float MX, MY;
     Hover = -1;
     bool Click = Press(EKeys::LeftMouseButton), Back = Press(EKeys::RightMouseButton);
+    if (auto* Steam=URelaySteam::Find(GetWorld()); Steam && Steam->Picking)
+    {
+        Spinning=ConfirmExit=false;
+        if (Back) { Steam->Picking=false; return; }
+        if (Press(EKeys::Up) || Press(EKeys::MouseScrollUp)) Steam->Pick(Steam->Selected-1);
+        if (Press(EKeys::Down) || Press(EKeys::MouseScrollDown)) Steam->Pick(Steam->Selected+1);
+        const int Page=URelaySteam::PageSize;
+        if (Press(EKeys::Left)) Steam->Pick(Steam->Selected-Page);
+        if (Press(EKeys::Right)) Steam->Pick(Steam->Selected+Page);
+        if (Scale>0 && GetMousePosition(MX,MY))
+        {
+            const float X=MX/Scale-48, Y=(MY-H*.5f)/Scale+372;
+            if (X>=0 && X<480)
+            {
+                if (Y>=234 && Y<234+Page*51)
+                {
+                    Hover=Steam->Selected/Page*Page+int((Y-234)/51);
+                    if (Click && Steam->Friends.IsValidIndex(Hover)) Steam->Pick(Hover);
+                }
+                if (Click && Y>=548 && Y<597) Steam->Pick(Steam->Selected+(X<240 ? -Page : Page));
+                if (Click && Y>=608 && Y<664) Steam->Send();
+                if (Click && Y>=675 && Y<731) Steam->Picking=false;
+            }
+        }
+        return;
+    }
     if (Scale > 0 && GetMousePosition(MX,MY))
     {
         MouseX = MX/Scale - 48;
@@ -161,11 +215,19 @@ void ARelayPC::MenuInput()
         {
             if (MouseY>=180 && MouseY<180+MenuRows*RowHeight) Hover = int((MouseY-180)/RowHeight);
             if (MouseY>=566 && MouseY<622) Hover = StartButton;
+            if (MouseY>=692 && MouseY<735 && HasAuthority() && URelaySteam::Find(GetWorld()))
+                Hover=QuitButton+1;
             if (MouseY>=634 && MouseY<684) Hover = MouseX<240 ? ResumeButton : QuitButton;
         }
         if (Hover>=0 && Hover<MenuRows && (Click || Back || Moved || Press(EKeys::MouseScrollUp) || Press(EKeys::MouseScrollDown))) Row=Hover;
     }
     else Spinning=false;
+    if (Click && Hover==QuitButton+1)
+    {
+        ConfirmExit=false;
+        if (auto* Steam=URelaySteam::Find(GetWorld())) Steam->Invite();
+        return;
+    }
     if (Click && Hover==QuitButton)
     {
         if (ConfirmExit) UKismetSystemLibrary::QuitGame(this,this,EQuitPreference::Quit,false);
@@ -201,6 +263,16 @@ void ARelayPC::PlayerTick(float Delta)
 {
     Super::PlayerTick(Delta);
     if (!IsLocalController()) return;
+    // A native click supplements a missing edge only. The same click normally
+    // arrives via both routes and must not spend two rounds or start autofire.
+    const bool RawTap=NativePressed && !PrimaryPressed && !PrimaryHeld;
+    const bool Clicked=PrimaryPressed || RawTap;
+    const bool Released=RawTap || (PrimaryReleased && !PrimaryHeld) || (NativeReleased && PrimaryHeld);
+    if (Released) PrimaryHeld=false;
+    if (NativePressed || PrimaryPressed)
+        UE_LOG(LogTemp,Log,TEXT("RR primary t=%.3f viewport=%d native=%d recovered=%d pitch=%.2f"),
+            GetWorld()->GetTimeSeconds(),int(PrimaryPressed),int(NativePressed),int(RawTap),GetControlRotation().GetNormalized().Pitch);
+    PrimaryPressed=PrimaryReleased=NativePressed=NativeReleased=false;
     auto* S = GetWorld()->GetGameState<ARelayState>();
     auto* P = Cast<ARunner>(GetPawn());
     if (!S || !P) return;
@@ -269,18 +341,18 @@ void ARelayPC::PlayerTick(float Delta)
     if (Press(EKeys::G)) P->ChooseHero((P->NextHero+1)%HeroCount);
     if (Press(EKeys::LeftBracket)) Sens = FMath::Max(.2f,Sens-.1f);
     if (Press(EKeys::RightBracket)) Sens = FMath::Min(4.f,Sens+.1f);
-    const bool JumpDown=Press(EKeys::SpaceBar), ShootDown=Press(EKeys::LeftMouseButton);
+    const bool JumpDown=Press(EKeys::SpaceBar);
     if (P->HP<=0)
     {
-        if ((JumpDown || ShootDown) && S->Phase==Live && !Survival(S->Rule) && P->ReturnAt>0 && S->Now()>=P->ReturnAt)
+        if ((JumpDown || Clicked) && S->Phase==Live && !Survival(S->Rule) && P->ReturnAt>0 && S->Now()>=P->ReturnAt)
             P->RequestReturn();
         return;
     }
     if (!P->Active()) return;
     // Read both edges independently after rotation, including press + release in one frame.
     if (JumpDown) P->Hop();
-    if (ShootDown) P->FireDown();
-    if (WasInputKeyJustReleased(EKeys::LeftMouseButton) && !IsInputKeyDown(EKeys::LeftMouseButton)) P->FireUp();
+    if (Clicked) P->FireDown();
+    if (Released) P->FireUp();
     if (IsInputKeyDown(EKeys::LeftControl) || IsInputKeyDown(EKeys::RightControl)) P->Crouch();
     else P->UnCrouch();
     // When the keys briefly overlap during a strafe, steer towards the newer
@@ -741,12 +813,19 @@ void ARunner::CalcCamera(float Dt, FMinimalViewInfo& Out)
         {
             FHitResult HitResult;
             const auto Begin = Out.Location;
-            // Look over the firing shoulder so the backpack doesn't hide the weapon.
-            const auto End = Begin + Out.Rotation.RotateVector(FVector(-285,211,82));
+            // Centered chase camera. Orbit above the player for downward aim,
+            // without swinging past vertical when the crosshair points at the floor.
+            const double Pitch=FRotator::NormalizeAxis(Out.Rotation.Pitch);
+            const FRotator Orbit(FMath::Max(Pitch,-64.),Out.Rotation.Yaw,0);
+            const auto End = Begin + Orbit.RotateVector(FVector(-620,0,126));
             FCollisionQueryParams Params(SCENE_QUERY_STAT(RelayView),false,this);
             Out.Location = GetWorld()->SweepSingleByChannel(HitResult,Begin,End,FQuat::Identity,ECC_Camera,
                 FCollisionShape::MakeSphere(14),Params) ? HitResult.Location : End;
-            Out.Rotation = (Begin + Out.Rotation.Vector()*1250 - Out.Location).Rotation();
+            const double Arm=FVector::Distance(Out.Location,Begin);
+            // Keep the crosshair at the projected firing ray (see Overlay).
+            // When the camera is overhead, keep the same yaw as the player.
+            Out.Rotation=Orbit;
+            Out.Rotation.Pitch-=FMath::RadiansToDegrees(FMath::Atan2(Arm*.199,3600.+Arm*.98));
 #if !UE_BUILD_SHIPPING
             // The final pickup review frame puts the carried and floating models side by side.
             static const bool Review=FParse::Param(FCommandLine::Get(),TEXT("RRPickupPreview"));
@@ -808,10 +887,24 @@ void ARunner::Look(float V) { if (auto* C = Cast<ARelayPC>(GetController())) Add
 void ARunner::Hop()
 {
     Hopping=Active();
-    if (Hopping) JumpBufferedUntil=GetWorld()->GetTimeSeconds()+.12f;
+    if (Hopping)
+    {
+        JumpBufferedUntil=GetWorld()->GetTimeSeconds()+.12f;
+        UE_LOG(LogTemp,Log,TEXT("RR jump input t=%.3f kit=%d"),GetWorld()->GetTimeSeconds(),Kit);
+    }
 }
 void ARunner::Release() { Hopping = false; StopJumping(); }
-void ARunner::FireDown() { if (Active()) Trigger(true,false,false,!bIsCrouched && JumpBufferedUntil>=GetWorld()->GetTimeSeconds()); }
+void ARunner::FireDown()
+{
+    if (!Active()) return;
+    // JumpBufferedUntil is consumed before a click on the next frame. On a client
+    // the reliable fire request may still reach the server before the jump move.
+    const bool Jumping=!bIsCrouched && (JumpBufferedUntil>=GetWorld()->GetTimeSeconds() ||
+        bPressedJump || (GetCharacterMovement()->IsFalling() && GetVelocity().Z>0));
+    if (Jumping || Hopping)
+        UE_LOG(LogTemp,Log,TEXT("RR jump click t=%.3f kit=%d rising=%d"),GetWorld()->GetTimeSeconds(),Kit,int(Jumping));
+    Trigger(true,false,false,Jumping);
+}
 void ARunner::FireUp() { Trigger(false,false); }
 void ARunner::HeavyDown() { if (Active() && Kit==Blade) Trigger(true,false,true); }
 void ARunner::HeavyUp() { Trigger(false,false,true); }
@@ -910,12 +1003,20 @@ void ARunner::Trigger_Implementation(bool Down, bool Cancel, bool Heavy, bool Wi
     // but does not erase the tap. Equipping, death, menu and focus loss cancel it.
     const float ReadyAt=FMath::Max(FireAt,ReloadEnd);
     if (Kit==Eagle) Firing=false;
-    if (ReadyAt>Clock+.15f) return;
+    // Slow weapons can still be cycling when the next jump starts. Keep at most
+    // one tap during ascent. The server still enforces the full reload and cadence.
+    const bool Rising=GetCharacterMovement()->IsFalling() && GetVelocity().Z>0;
+    const float Window=(WithJump || Rising) && (Kit==Orb || Kit==Fan) ? .32f : .15f;
+    if (ReadyAt>Clock+Window)
+    {
+        UE_LOG(LogTemp,Log,TEXT("RR shot blocked kit=%d wait=%.3f reload=%d jump=%d"),Kit,ReadyAt-Clock,int(ReloadEnd>0),int(WithJump));
+        return;
+    }
     if (Kit==Orb || ReadyAt>Clock || ReloadEnd>0)
     {
         QueuedUntil=FMath::Max(Clock,ReadyAt)+.15f;
         QueuedHeavy=Heavy;
-        WaitForLiftUntil=Kit==Orb && WithJump && GetVelocity().Z<=0 ? Clock+.12f : -1;
+        WaitForLiftUntil=Kit==Orb && WithJump && !Rising ? Clock+.12f : -1;
         return;
     }
     Shoot(Heavy);
@@ -1182,6 +1283,7 @@ void ARunner::Tick(float Dt)
     if (Bot) Think(Dt);
     if (!Replica) Pickup();
     const float Clock=S->Now();
+    if (SwingUntil>=Clock) ResolveSwing(Clock);
     const bool Tap=QueuedUntil>=Clock;
     const bool Waiting=Tap && Clock<WaitForLiftUntil && GetVelocity().Z<=0;
     const bool Held=(HeavyHeld && Kit==Blade) || (Firing && (Bot || Kit!=Eagle));

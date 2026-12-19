@@ -1,5 +1,6 @@
 #include "Relay.h"
 #include "Engine/World.h"
+#include "Components/CapsuleComponent.h"
 #include "Components/AudioComponent.h"
 #include "Components/StaticMeshComponent.h"
 #include "Kismet/GameplayStatics.h"
@@ -247,6 +248,51 @@ Relay::FShotRays Relay::ShotRays(int Tool, FRandomStream& Random)
     return Rays;
 }
 
+// Test the exposed part of the target's body, rather than a ray at eye height.
+// At arm's length the light cut covers a wider arc than the heavy thrust.
+// The arc narrows toward the tip. It never extends the original forward reach.
+void ARunner::ResolveSwing(float Clock)
+{
+    if (!HasAuthority() || Kit!=Blade || Clock>SwingUntil) return;
+    const FVector SwingOrigin=GetActorLocation()+FVector(0,0,ViewOffset()-32.);
+    const FVector Aim=SwingView.Vector();
+    const FVector Forward=FRotator(0,SwingView.Yaw,0).Vector();
+    const double Reach=(SwingHeavy ? 135. : 190.)*(SwingBoost ? 1.15 : 1.);
+    const double NearAngle=SwingHeavy ? 47. : 65.;
+    const double Slope=Aim.Z/FMath::Max(.01,Aim.Size2D());
+    FCollisionQueryParams Query(SCENE_QUERY_STAT(RelayBlade),false,this);
+    ARunner* VictimPawn=nullptr;
+    double Best=-1.;
+    for (auto* Other : GetWorld()->GetGameState<ARelayState>()->Roster(true))
+    {
+        if (!Foe(Other)) continue;
+        const auto* Capsule=Other->GetCapsuleComponent();
+        FVector Gap=Other->GetActorLocation()-SwingOrigin;
+        const double Limit=Reach+29.+Capsule->GetScaledCapsuleRadius();
+        const double Range=Gap.Size2D();
+        if (Range>Limit || (Gap|Forward)<0.) continue;
+        const double Half=Capsule->GetScaledCapsuleHalfHeight()-30.;
+        Gap.Z=FMath::Clamp(Range*Slope,Gap.Z-Half,Gap.Z+Half);
+        const double Distance=Gap.Size();
+        if (Distance>Limit) continue;
+        const double Alignment=Distance<1. ? 1. : (Gap|Aim)/Distance;
+        const double Angle=FMath::Lerp(NearAngle,18.,FMath::SmoothStep(110.,Limit,Distance));
+        const double Score=Alignment-.25*Distance/Limit;
+        if (Alignment<FMath::Cos(FMath::DegreesToRadians(Angle)) || Score<=Best) continue;
+        FHitResult Contact;
+        if (GetWorld()->LineTraceSingleByChannel(Contact,SwingOrigin,SwingOrigin+Gap,ECC_Visibility,Query) &&
+            Contact.GetActor()!=Other) continue;
+        VictimPawn=Other;
+        Best=Score;
+    }
+    if (!VictimPawn) return;
+    SwingUntil=-1;
+    const FVector TowardUs=(GetActorLocation()-VictimPawn->GetActorLocation()).GetSafeNormal2D();
+    const bool Behind=(TowardUs | VictimPawn->GetActorForwardVector())<=-.5;
+    const double Damage=(SwingHeavy ? 80. : 34.)*(Behind ? 2.5 : 1.)*(SwingBoost ? 1.25 : SwingDouble ? 2. : 1.);
+    VictimPawn->Hit(FMath::RoundToInt(Damage),this,false,DamageKind::BladeStrike);
+}
+
 void ARunner::Shoot(bool Heavy)
 {
     auto* S = GetWorld()->GetGameState<ARelayState>();
@@ -289,26 +335,21 @@ void ARunner::Shoot(bool Heavy)
     FireAt = Clock + (Tool == Pulse ? .122f : Tool == Fan ? .67f : Tool==Blade ? (Heavy ? HeavyInterval : LightInterval) : .76f) * (Bot ? S->BotSettings().Cadence : 1.f);
     if (Tool==Blade)
     {
-        const bool Boost=KiteBoost(Clock);
-        const double Reach=(Heavy ? 135. : 190.)*(Boost ? 1.15 : 1.);
-        const FVector End=From+View.Vector()*Reach;
-        FHitResult Contact;
-        if (GetWorld()->SweepSingleByChannel(Contact,From,End,FQuat::Identity,ECC_Visibility,FCollisionShape::MakeSphere(29),Query))
-        {
-            if (auto* P=Cast<ARunner>(Contact.GetActor()))
-            {
-                // A 120-degree rear arc, measured in the victim's horizontal frame.
-                const FVector TowardUs=(GetActorLocation()-P->GetActorLocation()).GetSafeNormal2D();
-                const bool Behind=(TowardUs | P->GetActorForwardVector())<=-.5;
-                const double Damage=(Heavy ? 80. : 34.)*(Behind ? 2.5 : 1.)*(Boost ? 1.25 : Double ? 2. : 1.);
-                P->Hit(FMath::RoundToInt(Damage),this,false,DamageKind::BladeStrike);
-            }
-        }
+        SwingView=View;
+        SwingHeavy=Heavy;
+        SwingBoost=KiteBoost(Clock);
+        SwingDouble=Double;
+        // A fast strafe can carry the victim into the moving blade just after
+        // the button press. A hit consumes this window immediately.
+        SwingUntil=Clock+(Heavy ? .055f : .080f);
+        ResolveSwing(Clock);
+        const FVector End=From+View.Vector()*(Heavy ? 135. : 190.)*(SwingBoost ? 1.15 : 1.);
         Effect(Start,End,Heavy ? HeavySlash : Slash);
         return;
     }
     if (Tool == Orb)
     {
+        if (!Bot) UE_LOG(LogTemp,Log,TEXT("RR Nova fired t=%.3f pitch=%.2f vz=%.1f ammo=%d"),Clock,View.GetNormalized().Pitch,GetVelocity().Z,Rounds[Orb]);
         FActorSpawnParameters Params;
         Params.Owner = this;
         Params.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
