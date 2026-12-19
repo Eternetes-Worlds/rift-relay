@@ -122,9 +122,17 @@ void ARelayPC::Change(int Dir)
             Target = Survival(Rule) ? 3 : 15;
             Minutes = Survival(Rule) ? 2 : 5;
             break;
-        case 1: Arena = (Arena+5+Dir)%5; break;
+        case 1:
+            Arena=(Arena+ArenaCount+Dir)%ArenaCount;
+            Bots=FMath::Min(Bots,BotLimit(Arena));
+            break;
         case 2: HeroYaw=0; Hero = (Hero + HeroCount + Dir) % HeroCount; break;
-        case 3: Bots = (Bots + 10 + Dir) % 10; break;
+        case 3:
+        {
+            const int Options=BotLimit(Arena)+1;
+            Bots=(Bots+Options+Dir)%Options;
+            break;
+        }
         case 4: Difficulty=(Difficulty+Levels+Dir)%Levels; break;
         case 5: Target = FMath::Clamp(Target + Dir, 1, 50); break;
         case 6: Minutes = FMath::Clamp(Minutes + Dir, 1, 15); break;
@@ -288,33 +296,30 @@ void ARelayPC::PlayerTick(float Delta)
         MenuTrack=nullptr;
         UE_LOG(LogTemp,Display,TEXT("RR MUSIC stop phase=%d"),S->Phase);
     }
-    const bool Temple=S->Arena==0 && S->Phase==Live;
-    if (Temple && !TempleTrack && GetWorld()->AllowAudioPlayback())
+    const bool Scored=S->Phase==Live && (S->Arena==0 || S->Arena==LostFort);
+    if (ArenaTrack && (!Scored || MusicArena!=S->Arena))
     {
-        if (auto* Track=LoadObject<USoundWave>(nullptr,TEXT("/Game/Effects/RedHorizon.RedHorizon")))
+        ArenaTrack->Stop();
+        ArenaTrack=nullptr;
+        MusicArena=INDEX_NONE;
+        UE_LOG(LogTemp,Display,TEXT("RR MUSIC arena stop phase=%d"),S->Phase);
+    }
+    if (Scored && !ArenaTrack && GetWorld()->AllowAudioPlayback())
+    {
+        const TCHAR* Path=S->Arena==LostFort ? TEXT("/Game/Effects/VesperKeep.VesperKeep") :
+            TEXT("/Game/Effects/RedHorizon.RedHorizon");
+        if (auto* Track=LoadObject<USoundWave>(nullptr,Path))
         {
-            TempleTrack=UGameplayStatics::CreateSound2D(this,Track,.17f);
-            if (TempleTrack)
+            ArenaTrack=UGameplayStatics::CreateSound2D(this,Track,.17f);
+            if (ArenaTrack)
             {
-                TempleTrack->FadeIn(1.f);
-                UE_LOG(LogTemp,Display,TEXT("RR MUSIC temple start loop=%d"),int(Track->bLooping));
+                MusicArena=S->Arena;
+                ArenaTrack->FadeIn(1.f);
+                UE_LOG(LogTemp,Display,TEXT("RR MUSIC arena=%d loop=%d"),MusicArena,int(Track->bLooping));
             }
         }
     }
-    if (TempleTrack)
-    {
-        if (!Temple)
-        {
-            TempleTrack->Stop();
-            TempleTrack=nullptr;
-            UE_LOG(LogTemp,Display,TEXT("RR MUSIC temple stop phase=%d"),S->Phase);
-        }
-        else if (TempleTrack->bIsPaused!=Menu())
-        {
-            TempleTrack->SetPaused(Menu());
-            UE_LOG(LogTemp,Display,TEXT("RR MUSIC temple pause=%d"),int(Menu()));
-        }
-    }
+    if (ArenaTrack && ArenaTrack->bIsPaused!=Menu()) ArenaTrack->SetPaused(Menu());
     auto Press = [&](FKey K){ return WasInputKeyJustPressed(K); };
     if (MenuRequested || (HasAuthority() && S->Phase==Results && !bSetup && Press(EKeys::Enter)))
     {
@@ -757,9 +762,11 @@ void ARunner::CalcCamera(float Dt, FMinimalViewInfo& Out)
     if (S->Phase == Lobby)
     {
         const FVector Views[] = {{-3230,-2050,1740},{-2240,-1880,1530},{-2780,1170,1260},
-            {-2520,-1430,2000},{-1730,-1910,1530}};
+            {-2520,-1430,2000},{-1730,-1910,1530},{-5550,-3460,2540}};
+        static_assert(UE_ARRAY_COUNT(Views)==ArenaCount);
         Out.Location=Views[S->Arena];
         Out.Rotation=((S->Arena ? FVector(100,-810,75) : FVector(1200,-1830,1420))-Out.Location).Rotation();
+        if (S->Arena==LostFort) Out.Rotation=(FVector(2100,-294,930)-Out.Location).Rotation();
         Out.FOV=82;
     }
     else if (HP<=0 && (!PC || !PC->Menu()) && DiedAt>=0)

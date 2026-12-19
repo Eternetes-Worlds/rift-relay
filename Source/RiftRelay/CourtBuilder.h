@@ -13,5 +13,6 @@ struct FRelayCourt
     void Add(FVector P, FVector Size, uint32 RGB, bool Solid=false,
         FRotator R=FRotator::ZeroRotator, int Kind=0, bool Glow=false);
     void BuildTemple();
+    void BuildFort();
     void Statue();
 };

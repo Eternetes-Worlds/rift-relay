@@ -105,7 +105,7 @@ void ARelayMode::BeginMatch(int RuleId, int Bots, int Target, int Minutes, int H
 {
     auto* S = GetGameState<ARelayState>();
     S->Difficulty=FMath::Clamp(Difficulty,0,Levels-1);
-    S->Arena = FMath::Clamp(Map,0,4);
+    S->Arena = FMath::Clamp(Map,0,ArenaCount-1);
     S->Rebuild();
     S->Rule = FMath::Clamp(RuleId, 0, 3);
     S->Minutes = FMath::Clamp(Minutes, 1, 15);
@@ -131,16 +131,20 @@ void ARelayMode::BeginMatch(int RuleId, int Bots, int Target, int Minutes, int H
         P->Kills = P->Falls = P->Wins = P->Charge = 0;
         if (P->IsLocallyControlled()) P->NextHero = Hero;
     }
-    const TCHAR* Names[] = { TEXT("Sable"), TEXT("Mica"), TEXT("Vela"), TEXT("Coda"), TEXT("Pico"), TEXT("Zola"), TEXT("Tephra"), TEXT("Brisk"), TEXT("Oriel") };
+    const TCHAR* Names[] = { TEXT("Sable"), TEXT("Mica"), TEXT("Vela"), TEXT("Coda"), TEXT("Pico"), TEXT("Zola"), TEXT("Tephra"), TEXT("Brisk"), TEXT("Oriel"),
+        TEXT("Aster"), TEXT("Thorn"), TEXT("Sigil"), TEXT("Briar"), TEXT("Gale"), TEXT("Rune") };
+    static_assert(UE_ARRAY_COUNT(Names)==FortPlayers-1);
     // Shuffle one complete roster. Small games can roll any hero and five bots include all five.
     TArray<int,TInlineAllocator<HeroCount>> Picks;
     for (int i=0;i<HeroCount;++i) Picks.Add(i);
     for (int i=HeroCount-1;i>0;--i) Picks.Swap(i,FMath::RandRange(0,i));
-    for (int i = 0; i < FMath::Clamp(Bots, 0, 9); ++i)
+    const int Capacity=S->Arena==LostFort ? FMath::Max(0,FortPlayers-Humans.Num()) : BotLimit(S->Arena);
+    const auto& SpawnPoints=Starts(S->Arena);
+    for (int i = 0; i < FMath::Clamp(Bots, 0, Capacity); ++i)
     {
         FActorSpawnParameters Params;
         Params.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
-        auto* P = GetWorld()->SpawnActor<ARunner>(Starts()[NextID % Starts().Num()], FRotator::ZeroRotator, Params);
+        auto* P = GetWorld()->SpawnActor<ARunner>(SpawnPoints[NextID % SpawnPoints.Num()], FRotator::ZeroRotator, Params);
         P->ID = NextID++;
         P->Bot = true;
         P->Alias = Names[i];
@@ -211,13 +215,18 @@ void ARelayState::NewRound()
 
 void ARelayState::Respawn(ARunner* P)
 {
-    FVector Start = Starts()[FMath::Max(0, P->ID) % Starts().Num()];
+    const auto& SpawnPoints=Starts(Arena);
+    const bool FortTeam=Arena==LostFort && Teams(Rule);
+    int Id=FMath::Max(0,P->ID);
+    if (FortTeam) Id=(Id/2)*2+P->Side;
+    FVector Start=SpawnPoints[Id%SpawnPoints.Num()];
     if (Phase == Live)
     {
         double Best = -1;
         auto Players = Roster();
-        for (auto Location : Starts())
+        for (auto Location : SpawnPoints)
         {
+            if (FortTeam && (Location.X>0)!=bool(P->Side)) continue;
             double Space = 1.e9;
             for (auto* Other : Players)
                 if (Other != P && Other->HP > 0)

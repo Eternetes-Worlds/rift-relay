@@ -257,10 +257,10 @@ void ARelayState::TestTick()
             CheckResult();
             Expect(Blue == 1 && Phase == Results,TEXT("TDM team limit"));
             PC->Row=1;
-            for (int i=1; i<=5; ++i)
+            for (int i=1; i<=ArenaCount; ++i)
             {
                 PC->Change(1);
-                Expect(PC->Arena==i%5 && Arena==0 && Built==0,TEXT("browse after results without replacing live court"));
+                Expect(PC->Arena==i%ArenaCount && Arena==0 && Built==0,TEXT("browse after results without replacing live court"));
             }
             GM->BeginMatch(LMS,3,2,1,0);
             SetPhase(Live,60);
@@ -480,9 +480,74 @@ void ARelayState::TestTick()
         case 9:
         case 10:
         {
-            int NextMap=(Arena+1)%5;
-            GM->BeginMatch(DM,3,15,1,0,NextMap);
-            Expect(Built==NextMap && IsValid(Geometry),TEXT("arena rebuild"));
+            const int NextMap=(Arena+1)%ArenaCount;
+            if (NextMap==LostFort)
+            {
+                for (int RuleId : {TDM,LTS})
+                {
+                    GM->BeginMatch(RuleId,FortPlayers-1,15,2,0,LostFort);
+                    int BlueCount=0, RedCount=0;
+                    bool Safe=true;
+                    for (auto* Player : Roster())
+                    {
+                        const FVector P=Player->GetActorLocation();
+                        ++(Player->Side ? RedCount : BlueCount);
+                        Safe&=(P.X>0)==bool(Player->Side) && !GetWorld()->OverlapAnyTestByObjectType(
+                            P,FQuat::Identity,FCollisionObjectQueryParams(ECC_WorldStatic),FCollisionShape::MakeCapsule(35,88));
+                    }
+                    Expect(Safe && BlueCount==8 && RedCount==8,TEXT("Fort team starts 8v8"));
+                }
+                const auto& Layout=Items(Arena);
+                TSet<int> Seen;
+                TArray<int> Pending={0};
+                while (Pending.Num())
+                {
+                    const int At=Pending.Pop(EAllowShrinking::No);
+                    if (Seen.Contains(At)) continue;
+                    Seen.Add(At);
+                    Pending.Append(Links[At]);
+                }
+                int Hearts=0, Shields=0;
+                bool Clear=true;
+                for (int i=0;i<Layout.Num();++i)
+                {
+                    const auto& ItemSpot=Layout[i];
+                    Hearts+=ItemSpot.Kind==Heart;
+                    Shields+=ItemSpot.Kind==Aegis;
+                    const bool Open=!GetWorld()->OverlapAnyTestByObjectType(ItemSpot.Floor+FVector(0,0,94),
+                        FQuat::Identity,FCollisionObjectQueryParams(ECC_WorldStatic),FCollisionShape::MakeCapsule(35,88));
+                    if (!Seen.Contains(i) || !Open)
+                        UE_LOG(LogTemp,Warning,TEXT("RR FORT unreachable %d %s open=%d"),i,*ItemSpot.Floor.ToString(),int(Open));
+                    FHitResult Ground;
+                    Clear&=Seen.Contains(i) && Open && GetWorld()->LineTraceSingleByObjectType(Ground,
+                        ItemSpot.Floor+FVector(0,0,20),ItemSpot.Floor-FVector(0,0,15),
+                        FCollisionObjectQueryParams(ECC_WorldStatic));
+                }
+                UE_LOG(LogTemp,Display,TEXT("RR FORT nodes=%d/%d items=%d"),Seen.Num(),Waypoints.Num(),Layout.Num());
+                Expect(Clear && Hearts==1 && Shields==1 && Layout.Num()==BackAt.Num(),TEXT("Fort pickup routes on both floors"));
+                for (const auto& Stair : FortStairs())
+                {
+                    const FVector Headroom(0,0,113);
+                    Expect(!GetWorld()->SweepTestByObjectType(Stair.Bottom+Headroom,Stair.Top+Headroom,
+                        FQuat::Identity,FCollisionObjectQueryParams(ECC_WorldStatic),FCollisionShape::MakeCapsule(35,88)),
+                        TEXT("Fort stairs have walking clearance"));
+                }
+                for (const auto& Point : Layout)
+                {
+                    if (!IsSuper(Point.Kind)) continue;
+                    const FVector RelicCenter=Point.Floor+FVector(0,0,100);
+                    const double Inward=Point.Floor.Y>0 ? -1. : 1.;
+                    for (FVector Path : {FVector(1420,0,0),FVector(-1420,0,0),FVector(0,Inward*1170,0)})
+                        Expect(!GetWorld()->SweepTestByObjectType(RelicCenter,RelicCenter+Path,FQuat::Identity,
+                            FCollisionObjectQueryParams(ECC_WorldStatic),FCollisionShape::MakeCapsule(42,92)),
+                            TEXT("Fort relic chamber clear doorway"));
+                    Expect(GetWorld()->LineTraceTestByObjectType(RelicCenter,RelicCenter+FVector(0,0,480),
+                        FCollisionObjectQueryParams(ECC_WorldStatic)),TEXT("Fort relic chamber has ceiling"));
+                }
+                Expect(FortStairs().Num()==8 && Seen.Num()==Waypoints.Num(),TEXT("Fort connected navigation graph"));
+            }
+            GM->BeginMatch(DM,3,15,1,0,NextMap==LostFort ? 0 : NextMap);
+            Expect(Built==(NextMap==LostFort ? 0 : NextMap) && IsValid(Geometry),TEXT("arena rebuild"));
             Expect(Items(Arena).ContainsByPredicate([](const Spot& P){return IsSuper(P.Kind);})==(Arena==0)
                 && BackAt.Num()==Items(Arena).Num() && (GetNetMode()==NM_DedicatedServer || Tokens.Num()==Items(Arena).Num()),
                 TEXT("Temple bonus layout follows arena changes"));

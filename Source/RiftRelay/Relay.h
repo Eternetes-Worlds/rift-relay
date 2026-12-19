@@ -33,6 +33,9 @@ namespace Relay
 {
     enum Rule { DM, TDM, LMS, LTS };
     enum Phase { Lobby, Ready, Live, Break, Results };
+    constexpr int LostFort=5, ArenaCount=LostFort+1;
+    constexpr int FortPlayers=16;
+    inline int BotLimit(int Arena) { return Arena==LostFort ? FortPlayers-1 : 9; }
     enum Item { Med, Shield, Burst, Nova, Pad, Core, Rapid, Heart, Aegis };
     constexpr int SuperCap=200, SpawnHP=100, SpawnArmor=50;
     constexpr float CopySeconds=10.f;
@@ -124,11 +127,16 @@ namespace Relay
         float Delay;
     };
     const TArray<Spot>& Items(int Arena);
-    const TArray<FVector>& Starts();
+    const TArray<FVector>& Starts(int Arena=0);
+    const TArray<FVector>& FortStarts();
+    const TArray<Spot>& FortItems();
+    struct FFortStair { FVector Bottom, Top; };
+    const TArray<FFortStair>& FortStairs();
     inline const TCHAR* ArenaName(int Index)
     {
-        const TCHAR* Names[] = { TEXT("Храм Сета"), TEXT("Акведук"), TEXT("Палата приливов"), TEXT("Разлом"), TEXT("Бастион") };
-        return Names[FMath::Clamp(Index,0,4)];
+        const TCHAR* Names[] = { TEXT("Храм Сета"), TEXT("Акведук"), TEXT("Палата приливов"), TEXT("Разлом"), TEXT("Бастион"), TEXT("Затерянный Форт") };
+        static_assert(UE_ARRAY_COUNT(Names)==ArenaCount);
+        return Names[FMath::Clamp(Index,0,ArenaCount-1)];
     }
     enum EffectType { Tracer=0, Spread=1, Launch=2, Explosion=3, Shift=4, Elimination=5,
         Power=6, Pellet=7, Slash=10, EagleTrace=12, CriticalCue=13, HeavySlash=14, ReloadOpen=15, ReloadClose=16, Impact=20, AuraBlock=21, SavedByRoll=22, BladeContact=23 };
@@ -266,7 +274,8 @@ public:
     void MouseMode();
     bool Menu() const;
     UPROPERTY(Transient) TObjectPtr<UAudioComponent> MenuTrack;
-    UPROPERTY(Transient) TObjectPtr<UAudioComponent> TempleTrack;
+    UPROPERTY(Transient) TObjectPtr<UAudioComponent> ArenaTrack;
+    int MusicArena=INDEX_NONE;
     bool ThirdPerson = false, MenuRequested = false, ConfirmExit = false;
     int Arena = 0, Hover = -1, LastStrafe = 0;
     float MouseX = -1, MouseY = -1, LastX = -1, LastY = -1;
