@@ -14,5 +14,6 @@ struct FRelayCourt
         FRotator R=FRotator::ZeroRotator, int Kind=0, bool Glow=false);
     void BuildTemple();
     void BuildFort();
+    void BuildRift();
     void Statue();
 };

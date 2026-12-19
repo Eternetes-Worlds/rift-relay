@@ -551,7 +551,7 @@ void ARunner::Think(float Dt)
         }
         if (!Mark) Controller->SetControlRotation((Goal-Here).GetSafeNormal2D().Rotation());
         if (Clock>JumpAt && GetCharacterMovement()->IsMovingOnGround() &&
-            (Stuck || (Mark && S->Arena!=3 && FVector::Dist2D(Goal,Here)>850 && FMath::FRand()<.09f)))
+            (Stuck || (Mark && S->Arena!=Caldera && FVector::Dist2D(Goal,Here)>850 && FMath::FRand()<.09f)))
         {
             Jump();
             JumpAt=Clock+1.05f;

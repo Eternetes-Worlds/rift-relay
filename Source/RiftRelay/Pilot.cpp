@@ -296,7 +296,7 @@ void ARelayPC::PlayerTick(float Delta)
         MenuTrack=nullptr;
         UE_LOG(LogTemp,Display,TEXT("RR MUSIC stop phase=%d"),S->Phase);
     }
-    const bool Scored=S->Phase==Live && (S->Arena==0 || S->Arena==LostFort);
+    const bool Scored=S->Phase==Live && (S->Arena==0 || S->Arena==LostFort || S->Arena==Caldera);
     if (ArenaTrack && (!Scored || MusicArena!=S->Arena))
     {
         ArenaTrack->Stop();
@@ -306,7 +306,8 @@ void ARelayPC::PlayerTick(float Delta)
     }
     if (Scored && !ArenaTrack && GetWorld()->AllowAudioPlayback())
     {
-        const TCHAR* Path=S->Arena==LostFort ? TEXT("/Game/Effects/VesperKeep.VesperKeep") :
+        const TCHAR* Path=S->Arena==Caldera ? TEXT("/Game/Effects/PressureVessel.PressureVessel") :
+            S->Arena==LostFort ? TEXT("/Game/Effects/VesperKeep.VesperKeep") :
             TEXT("/Game/Effects/RedHorizon.RedHorizon");
         if (auto* Track=LoadObject<USoundWave>(nullptr,Path))
         {
@@ -762,11 +763,12 @@ void ARunner::CalcCamera(float Dt, FMinimalViewInfo& Out)
     if (S->Phase == Lobby)
     {
         const FVector Views[] = {{-3230,-2050,1740},{-2240,-1880,1530},{-2780,1170,1260},
-            {-2520,-1430,2000},{-1730,-1910,1530},{-5550,-3460,2540}};
+            {-3520,-1920,1820},{-1730,-1910,1530},{-5550,-3460,2540}};
         static_assert(UE_ARRAY_COUNT(Views)==ArenaCount);
         Out.Location=Views[S->Arena];
         Out.Rotation=((S->Arena ? FVector(100,-810,75) : FVector(1200,-1830,1420))-Out.Location).Rotation();
         if (S->Arena==LostFort) Out.Rotation=(FVector(2100,-294,930)-Out.Location).Rotation();
+        if (S->Arena==Caldera) Out.Rotation=(FVector(770,380,609)-Out.Location).Rotation();
         Out.FOV=82;
     }
     else if (HP<=0 && (!PC || !PC->Menu()) && DiedAt>=0)

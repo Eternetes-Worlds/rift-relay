@@ -6,11 +6,12 @@ folder = "/Game/Effects"
 editor = ue.EditorAssetLibrary
 tools = ue.AssetToolsHelpers.get_asset_tools()
 saved = Path(ue.Paths.project_saved_dir()).resolve()
-music = ('Afterglow', 'RedHorizon', 'VesperKeep')
+music = ('Afterglow', 'RedHorizon', 'VesperKeep', 'PressureVessel')
 effects = ('PulseShot', 'PrismShot', 'NovaShot', 'NovaBoom', 'EagleShot', 'Release',
            'Latch', 'BladeContact', 'GroanOh', 'GroanAh', 'GroanUh')
 only_fort = '-FortOnly' in ue.SystemLibrary.get_command_line()
-for name in (('VesperKeep',) if only_fort else music + effects):
+only_rift = '-RiftOnly' in ue.SystemLibrary.get_command_line()
+for name in (('PressureVessel',) if only_rift else ('VesperKeep',) if only_fort else music + effects):
     source = saved / (name+'.wav')
     assert source.is_file(), source
     task = ue.AssetImportTask()

@@ -16,15 +16,12 @@ bool ARelayState::ClearRoute(FVector From, FVector To) const
             if (P.Y<3635 && P.X>565 && P.X<4835) return false;
         }
     }
-    if (Arena==3)
+    if (Arena==Caldera)
     {
-        // A clear sight line over one of Rift's four pits isn't a run lane.
-        const int Steps=FMath::CeilToInt(FVector::Dist2D(From,To)/95.);
-        for (int i=1;i<Steps;++i)
-        {
-            const FVector P=FMath::Lerp(From,To,double(i)/Steps).GetAbs();
-            if (P.X>175 && P.X<1490 && P.Y>155 && P.Y<1470) return false;
-        }
+        if (FMath::Abs(From.Z-To.Z)>130) return false;
+        const int N=FMath::CeilToInt(FVector::Dist2D(From,To)/65.);
+        for (int I=1;I<N;++I)
+            if (!RiftGround(FMath::Lerp(From,To,double(I)/N))) return false;
     }
     const FVector Chest(0,0,119);
     return !GetWorld()->SweepTestByObjectType(From+Chest,To+Chest,FQuat::Identity,
@@ -37,15 +34,41 @@ void ARelayState::BuildRoutes()
     Links.Reset();
     for (const Spot& Point:Items(Arena)) Waypoints.Add(Point.Floor);
     TArray<FIntPoint> Stairs;
-    if (Arena==LostFort)
+    if (Arena==LostFort || Arena==Caldera)
     {
-        for (const auto& Run : FortStairs())
+        for (const auto& Run : Arena==Caldera ? RiftStairs() : FortStairs())
         {
             const FVector Margin=(Run.Top-Run.Bottom).GetSafeNormal2D()*155.;
             const int A=Waypoints.Add(Run.Bottom-Margin);
             const int B=Waypoints.Add(Run.Top+Margin);
             Stairs.Emplace(A,B);
         }
+    }
+    if (Arena==Caldera)
+    {
+        for (int S : {-1,1})
+        {
+            Waypoints.Add({S*2050.,0,0});
+            Waypoints.Add({S*2540.,0,0});
+            Waypoints.Add({S*4580.,0,600});
+            for (int V : {-1,1})
+            {
+                // Both corners of every ring, plus the centre of each hatch.
+                for (FVector Foot : {FVector(2450,820,0),FVector(2480,2610,0),FVector(4860,1150,0),
+                     FVector(4740,2860,0),FVector(1500,3375,0),FVector(3510,2300,0),
+                     FVector(3750,3950,0),FVector(990,3320,0),FVector(4700,1150,600),
+                     FVector(4975,1880,600),FVector(4710,3010,600),FVector(4600,3820,600),
+                     FVector(2590,3340,600),FVector(1590,3250,600),FVector(800,3150,600),
+                     FVector(4790,1090,1200),FVector(4975,1690,1200),FVector(4650,2540,1200),
+                     FVector(4590,3260,1200),FVector(5250,3730,1200),FVector(4320,3650,1200),
+                     FVector(4100,3775,1200),FVector(3690,3640,1200),
+                     FVector(1880,3775,1200),FVector(970,3600,1200)})
+                    Waypoints.Add({S*Foot.X,V*Foot.Y,Foot.Z});
+            }
+        }
+    }
+    else if (Arena==LostFort)
+    {
         for (int S : {-1,1})
         {
             // Approach the super pickups along the centre of all three portals.
@@ -101,7 +124,7 @@ void ARelayState::BuildRoutes()
         {
             const FVector A=Waypoints[i], B=Waypoints[j];
             if (FVector::DistSquared(A,B)>2450*2450) continue;
-            const bool Ramp=Arena!=LostFort && A.Z!=B.Z && FMath::Abs(A.Y-B.Y)<100 &&
+            const bool Ramp=Arena!=LostFort && Arena!=Caldera && A.Z!=B.Z && FMath::Abs(A.Y-B.Y)<100 &&
                 FMath::Abs(A.Y)>1900 && A.X*B.X>0 && FMath::Abs(A.X-B.X)<920;
             if (!Ramp && (A.Z!=B.Z || !ClearRoute(A,B))) continue;
             Links[i].Add(j);
@@ -148,12 +171,14 @@ void ARunner::PickRoute(ARelayState* S, ARunner* Mark)
         const double D=FVector::Dist(Feet,Nodes[i]);
         if (D<2350 && Nodes[i].Z<Feet.Z+105 && S->ClearRoute(Feet,Nodes[i])) Cost[i]=D;
     }
-    if (S->Arena==LostFort && Feet.Z>20 && Feet.Z<585)
+    if ((S->Arena==LostFort || S->Arena==Caldera) && Feet.Z>20 && Feet.Z<(S->Arena==Caldera ? 1185 : 585))
     {
         // Keep both exits available when recalculating halfway up a staircase.
-        for (int i=0;i<FortStairs().Num();++i)
+        const auto& Ramps=S->Arena==Caldera ? RiftStairs() : FortStairs();
+        for (int i=0;i<Ramps.Num();++i)
         {
-            const auto& Run=FortStairs()[i];
+            const auto& Run=Ramps[i];
+            if (Feet.Z<Run.Bottom.Z+20 || Feet.Z>Run.Top.Z-15) continue;
             if (FMath::PointDistToSegment(Feet,Run.Bottom,Run.Top)>325.) continue;
             const int A=Layout.Num()+2*i;
             for (int Exit : {A,A+1}) Cost[Exit]=FVector::Dist(Feet,Nodes[Exit]);
@@ -183,14 +208,14 @@ void ARunner::PickRoute(ARelayState* S, ARunner* Mark)
 
     // On the large team map, regroup toward contact once equipped instead
     // of repeatedly circling a safe spawn. Aim still requires actual vision.
-    if (S->Arena==LostFort && Teams(S->Rule) && !Mark && (Owns(Pulse) || Owns(Fan)) &&
+    if ((S->Arena==Caldera || (S->Arena==LostFort && Teams(S->Rule))) && !Mark && (Owns(Pulse) || Owns(Fan)) &&
         HP>=65 && (Best==INDEX_NONE || Cost[Best]>1950 || LootValue(Layout[Best].Kind)<2.6f))
     {
         FVector Rally=FVector::ZeroVector;
         double Range=1.e12;
         for (const auto* Rival : S->Roster())
         {
-            if (Rival->HP<=0 || Rival->Side==Side) continue;
+            if (Rival==this || Rival->HP<=0 || (Teams(S->Rule) && Rival->Side==Side)) continue;
             const double Gap=FVector::DistSquared(Feet,Rival->GetActorLocation());
             if (Gap<Range) { Range=Gap; Rally=Rival->GetActorLocation(); }
         }

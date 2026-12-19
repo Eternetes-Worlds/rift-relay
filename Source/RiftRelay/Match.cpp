@@ -321,7 +321,7 @@ void ARelayState::NewRound()
 void ARelayState::Respawn(ARunner* P)
 {
     const auto& SpawnPoints=Starts(Arena);
-    const bool FortTeam=Arena==LostFort && Teams(Rule);
+    const bool TeamStarts=(Arena==LostFort || Arena==Caldera) && Teams(Rule);
     FVector Start=SpawnPoints[FMath::Max(0,P->SpawnSlot)%SpawnPoints.Num()];
     if (Phase == Live)
     {
@@ -329,7 +329,7 @@ void ARelayState::Respawn(ARunner* P)
         auto Players = Roster();
         for (auto Location : SpawnPoints)
         {
-            if (FortTeam && (Location.X>0)!=bool(P->Side)) continue;
+            if (TeamStarts && (Location.X>0)!=bool(P->Side)) continue;
             double Space = 1.e9;
             for (auto* Other : Players)
                 if (Other != P && Other->HP > 0)
@@ -578,7 +578,7 @@ void ARelayState::Tick(float Dt)
                 {
                     if (auto* Host=Cast<ARunner>(GetWorld()->GetFirstPlayerController()->GetPawn()))
                     {
-                        if (Arena==0)
+                        if (Arena==0 || Arena==Caldera)
                         {
                             Other->HP=100;
                             Other->Armor=SpawnArmor;
@@ -761,15 +761,15 @@ void ARelayState::Tick(float Dt)
             }
             if (P && TestStep==12 && Playing>3.7)
             {
-                if (Arena==0)
+                if (Arena==0 || Arena==Caldera)
                 {
                     int Waiting=0;
                     for (int i=0; i<Items(Arena).Num(); ++i)
                         if (IsSuper(Items(Arena)[i].Kind) && BackAt.IsValidIndex(i) && BackAt[i]>Clock+50) ++Waiting;
-                    UE_LOG(LogTemp,Display,TEXT("RR NETWORK TEMPLE hp=%d armor=%d cooldowns=%d"),P->HP,P->Armor,Waiting);
+                    UE_LOG(LogTemp,Display,TEXT("RR NETWORK %s hp=%d armor=%d cooldowns=%d"),Arena==Caldera ? TEXT("RIFT") : TEXT("TEMPLE"),P->HP,P->Armor,Waiting);
                     if (P->HP!=200 || P->Armor!=150 || Waiting!=2)
                     {
-                        UE_LOG(LogTemp,Error,TEXT("RR FAIL network temple pickups"));
+                        UE_LOG(LogTemp,Error,TEXT("RR FAIL network super pickups"));
                         FPlatformMisc::RequestExitWithStatus(false,1);
                         return;
                     }
